@@ -18,9 +18,10 @@
   "mcp": {
     "servers": {
       // Codebase graph queries without grepping raw source; update with graphify update .
+      // Replace the command below with the path to graphify-mcp on your system.
       "graphify": {
         "type": "local",
-        "command": ["C:\\Users\\Tarun_Kapadia\\AppData\\Local\\Programs\\Python\\Python311\\Scripts\\graphify-mcp.exe"],
+        "command": ["graphify-mcp"],
         "protocol": "legacy"
       },
       // Up-to-date library/API docs instead of relying on stale model memory.
