@@ -62,6 +62,11 @@ export async function fakeContext(options: {
     prompts,
     compacts,
     disposals,
+    client: {
+      session: {
+        interrupt: async () => undefined,
+      },
+    },
     tool: {
       hook: async (name, callback) => {
         const list = hooks.get(name) ?? [];

@@ -202,3 +202,17 @@ test("genuine identical tool calls with the same non-empty args still trip", () 
   const detector = new LoopDetector();
   expectToolTrip(detector, 3, "ses_same_args", "bash", { cmd: "x" });
 });
+
+test("distinct reads with empty args do not trip the identical-tool detector", () => {
+  const detector = new LoopDetector();
+  for (let i = 0; i < 8; i += 1) detector.observeTool("read", {}, "ses_empty");
+  detector.observeTool("read", undefined, "ses_empty");
+  detector.observeTool("read", null, "ses_empty");
+  assert.equal(detector.stage("ses_empty"), 0);
+});
+
+test("identical non-empty args still trip after an empty-arg event", () => {
+  const detector = new LoopDetector();
+  detector.observeTool("read", {}, "ses_mix");
+  expectToolTrip(detector, 3, "ses_mix", "read", { path: "same" });
+});

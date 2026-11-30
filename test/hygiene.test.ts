@@ -4,19 +4,17 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { parseGovernorError } from "../src/errors.ts";
-import {
+import * as hygiene from "../src/hygiene.ts";
+
+const {
   assertFileWrite,
   assertToolInput,
   checkFile,
   checkText,
-} from "../src/hygiene.ts";
+  normalizeText,
+} = hygiene;
 
 const BOM = "\uFEFF";
-const NON_ASCII = String.fromCharCode(0xe9);
-
-function formatCode(error: unknown): string | undefined {
-  return parseGovernorError((error as Error)?.message ?? "")?.code;
-}
 
 function formatPayload(error: unknown): Record<string, unknown> {
   const payload = parseGovernorError((error as Error)?.message ?? "");
@@ -24,53 +22,78 @@ function formatPayload(error: unknown): Record<string, unknown> {
   return payload;
 }
 
-test("checkText rejects a BOM with a line number and GOV_FILE_FORMAT", () => {
-  assert.throws(
-    () => checkText(`first\n${BOM}second`, "prompt"),
-    (error: unknown) => {
-      const payload = formatPayload(error);
-      assert.equal(payload.code, "GOV_FILE_FORMAT");
-      assert.equal(payload.label, "prompt");
-      assert.equal(payload.line, 2);
-      assert.equal(payload.reason, "bom");
-      return true;
-    },
-  );
+test("normalizeText maps common punctuation to deterministic ASCII", () => {
+  assert.equal(normalizeText("a\u2014b\u2013c"), "a-b-c");
+  assert.equal(normalizeText("\u2192 \u2190"), "-> <-");
+  assert.equal(normalizeText("\u2713 \u2714 \u2705"), "[OK] [OK] [OK]");
+  assert.equal(normalizeText("\u2026 \u2022"), "... -");
+  assert.equal(normalizeText("\u2018x\u2019 \u201Cy\u201D"), "'x' \"y\"");
+  assert.equal(normalizeText("a\u00A0b"), "a b");
 });
 
-test("checkText rejects non-ASCII code points with a line number", () => {
-  assert.throws(
-    () => checkText(`ok\nvalue ${NON_ASCII}`, "command"),
-    (error: unknown) => {
-      const payload = formatPayload(error);
-      assert.equal(payload.code, "GOV_FILE_FORMAT");
-      assert.equal(payload.line, 2);
-      assert.equal(payload.reason, "non-ascii");
-      return true;
-    },
-  );
+test("normalizeText strips BOM, maps unknown non-ASCII to ???, keeps clean ASCII", () => {
+  assert.equal(normalizeText(`${BOM}ok`), "ok");
+  assert.equal(normalizeText("x\u00E9y"), "x???y");
+  assert.equal(normalizeText("plain ASCII\ntext"), "plain ASCII\ntext");
+  assert.equal(normalizeText(""), "");
 });
 
-test("checkText ignores CR for tool input but rejects it for file writes", () => {
-  assert.doesNotThrow(() => checkText("a\r\nb", "command"));
-  assert.doesNotThrow(() => checkText("a\r\nb", "command", false));
-  assert.throws(
-    () => checkText("a\r\nb", "file.ts", true),
-    (error: unknown) => {
-      const payload = formatPayload(error);
-      assert.equal(payload.line, 1);
-      assert.equal(payload.reason, "cr");
-      return true;
-    },
-  );
+test("normalizeText normalizes CR/CRLF to LF only when requireLf", () => {
+  assert.equal(normalizeText("a\r\nb\rc", true), "a\nb\nc");
+  assert.equal(normalizeText("a\r\nb", false), "a\r\nb");
 });
 
-test("checkText accepts clean ASCII with LF for file writes", () => {
+test("assertToolInput mutates nested prompt/command strings in place without throwing", () => {
+  const toolInput = {
+    tool: "task",
+    input: {
+      prompt: `do ${BOM}\u2014thing \u2713`,
+      nested: { command: `echo \u00E9 \u2192` },
+      list: ["a\u2022b", "c\u201Cd\u201D"],
+    },
+  };
+  assert.doesNotThrow(() => assertToolInput(toolInput));
+  assert.equal(toolInput.input.prompt, "do -thing [OK]");
+  assert.equal(toolInput.input.nested.command, "echo ??? ->");
+  assert.deepEqual(toolInput.input.list, ["a-b", 'c"d"']);
+});
+
+test("assertToolInput normalizes nested Code Mode write payloads to LF via mutation", () => {
+  const event = {
+    tool: "execute",
+    input: {
+      code: "x",
+      events: [
+        { tool: "write", input: { path: "x.ts", content: "a\r\nb\u2014c" } },
+      ],
+    },
+  };
+  assert.doesNotThrow(() => assertToolInput(event));
+  assert.equal(event.input.events[0].input.content, "a\nb-c");
+});
+
+test("assertFileWrite mutates file content to ASCII with LF", () => {
+  const input = {
+    tool: "write",
+    input: { path: "x.ts", content: "a\r\nb\u2014c \u2713" },
+  };
+  assert.doesNotThrow(() => assertFileWrite(input));
+  assert.equal(input.input.content, "a\nb-c [OK]");
+  assert.doesNotThrow(() =>
+    assertFileWrite({ tool: "edit", input: { content: "a\nb\n" } }),
+  );
+  assert.doesNotThrow(() => assertFileWrite("plain\ntext"));
+});
+
+test("checkText accepts any string; normalization replaces rejection", () => {
+  assert.doesNotThrow(() => checkText(`first\n${BOM}second`, "prompt"));
+  assert.doesNotThrow(() => checkText("ok\nvalue \u00E9", "command"));
+  assert.doesNotThrow(() => checkText("a\r\nb", "file.ts", true));
   assert.doesNotThrow(() => checkText("a\nb\n", "file.ts", true));
-  assert.doesNotThrow(() => checkText("", "file.ts", true));
+  assert.doesNotThrow(() => checkText(undefined, "missing"));
 });
 
-test("checkFile validates UTF-8 bytes and reports the bad line", async () => {
+test("checkFile still rejects invalid UTF-8 with GOV_FILE_FORMAT", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "governor-hygiene-"));
   const bad = path.join(root, "bad.txt");
   await writeFile(bad, Buffer.from([0x61, 0x0a, 0xff, 0x62]));
@@ -86,94 +109,17 @@ test("checkFile validates UTF-8 bytes and reports the bad line", async () => {
   );
 });
 
-test("checkFile rejects BOM, non-ASCII and CR when LF is required", async () => {
+test("checkFile accepts valid UTF-8 with BOM, non-ASCII and CR", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "governor-hygiene-"));
-  const cases: Array<[string, Buffer, string]> = [
-    ["bom.txt", Buffer.from([0xef, 0xbb, 0xbf, 0x61]), "bom"],
-    ["ascii.txt", Buffer.from([0x61, 0x0a, 0xc3, 0xa9]), "non-ascii"],
-    ["crlf.txt", Buffer.from([0x61, 0x0d, 0x0a]), "cr"],
-  ];
-  for (const [name, bytes, reason] of cases) {
-    const file = path.join(root, name);
-    await writeFile(file, bytes);
-    await assert.rejects(
-      checkFile(file, true),
-      (error: unknown) => {
-        const payload = formatPayload(error);
-        assert.equal(payload.code, "GOV_FILE_FORMAT");
-        assert.equal(payload.reason, reason);
-        return true;
-      },
-      name,
-    );
-  }
+  const file = path.join(root, "ok.txt");
+  await writeFile(
+    file,
+    Buffer.from([0xef, 0xbb, 0xbf, 0x61, 0x0d, 0x0a, 0xc3, 0xa9]),
+  );
+  await assert.doesNotReject(checkFile(file, true));
   const clean = path.join(root, "clean.txt");
   await writeFile(clean, Buffer.from([0x61, 0x0a, 0x62, 0x0a]));
   await checkFile(clean, true);
-});
-
-test("assertToolInput rejects BOM and non-ASCII in prompts and commands", () => {
-  for (const toolInput of [
-    { tool: "bash", input: { command: `echo ${BOM}hi` } },
-    { tool: "task", input: { prompt: `do ${NON_ASCII}` } },
-  ]) {
-    assert.equal(formatCode(toolInput), undefined);
-    assert.throws(
-      () => assertToolInput(toolInput),
-      (error: unknown) => {
-        const payload = formatPayload(error);
-        assert.equal(payload.code, "GOV_FILE_FORMAT");
-        assert.ok(Number(payload.line) >= 1);
-        return true;
-      },
-    );
-  }
-});
-
-test("assertToolInput allows CR in general tool input", () => {
-  assert.doesNotThrow(() =>
-    assertToolInput({ tool: "bash", input: { command: "printf a\r\nb" } }),
-  );
-});
-
-test("assertToolInput validates nested Code Mode write events with LF", () => {
-  const event = {
-    tool: "execute",
-    input: {
-      code: "await tools.write({path:'x', content:'a\\nb'})",
-      events: [
-        {
-          tool: "write",
-          input: { path: "x.ts", content: "a\r\nb" },
-        },
-      ],
-    },
-  };
-  assert.throws(
-    () => assertToolInput(event),
-    (error: unknown) => {
-      const payload = formatPayload(error);
-      assert.equal(payload.code, "GOV_FILE_FORMAT");
-      assert.equal(payload.reason, "cr");
-      return true;
-    },
-  );
-});
-
-test("assertFileWrite rejects CR and accepts clean ASCII with LF", () => {
-  assert.throws(
-    () => assertFileWrite({ tool: "write", input: { content: "a\r\nb" } }),
-    (error: unknown) => {
-      const payload = formatPayload(error);
-      assert.equal(payload.code, "GOV_FILE_FORMAT");
-      assert.equal(payload.reason, "cr");
-      return true;
-    },
-  );
-  assert.doesNotThrow(() =>
-    assertFileWrite({ tool: "edit", input: { content: "a\nb\n" } }),
-  );
-  assert.doesNotThrow(() => assertFileWrite("plain\ntext"));
 });
 
 test("hygiene helpers fail open on unexpected internal faults", () => {

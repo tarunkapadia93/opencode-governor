@@ -103,7 +103,15 @@ export class LoopDetector {
     let result: LoopObservation = { tripped: false, stage: this.stageOf(key) };
     try {
       if (!this.enabled || typeof tool !== "string" || tool.length === 0) return result;
-      const signature = `${tool}::${JSON.stringify(actualArgs ?? {})}${callID ? `::${callID}` : ""}`;
+      const serialized = JSON.stringify(actualArgs ?? {});
+      const hasArgs =
+        actualArgs !== undefined &&
+        actualArgs !== null &&
+        serialized !== "{}" &&
+        serialized !== "[]" &&
+        !(typeof actualArgs === "string" && actualArgs.length === 0);
+      if (!hasArgs) return result;
+      const signature = `${tool}::${serialized}${callID ? `::${callID}` : ""}`;
       const history = this.history(key);
       history.tools.push(signature);
       if (history.tools.length > this.historyWindow) {

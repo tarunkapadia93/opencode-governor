@@ -230,3 +230,53 @@ test("internal faults in the new guards fail open", async () => {
     LoopDetector.prototype.observeTool = originalLoop;
   }
 });
+
+test("loop stage 1 interrupts before delivering a steer STOP prompt", async () => {
+  const h: Harness = await harness({ loop: { maxIdenticalToolCalls: 2 } });
+  try {
+    const calls: string[] = [];
+    const originalInterrupt = h.ctx.client?.session?.interrupt;
+    const originalPrompt = h.ctx.session.prompt;
+    assert.ok(originalInterrupt, "fake client must expose session.interrupt");
+    (h.ctx.client as any).session.interrupt = async (input: any) => {
+      calls.push("interrupt");
+      return originalInterrupt!(input);
+    };
+    (h.ctx.session as any).prompt = async (input: any) => {
+      calls.push("prompt:" + input.delivery);
+      return originalPrompt!(input);
+    };
+    const event = () => toolEvent({ tool: "read", sessionID: "ses_root", id: "loop-steer", input: { path: "same" } });
+    await h.ctx.emitTool("execute.before", event());
+    await assert.rejects(h.ctx.emitTool("execute.before", event()), isCode("GOV_LOOP_DETECTED"));
+    assert.deepEqual(calls.slice(0, 2), ["interrupt", "prompt:steer"]);
+  } finally { await h.cleanup(); }
+});
+
+test("loop STOP prompt falls back to queue when steer is rejected", async () => {
+  const h: Harness = await harness({ loop: { maxIdenticalToolCalls: 2 } });
+  try {
+    const deliveries: string[] = [];
+    const originalPrompt = h.ctx.session.prompt;
+    (h.ctx.session as any).prompt = async (input: any) => {
+      deliveries.push(input.delivery);
+      if (input.delivery === "steer") throw new Error("steer rejected");
+      return originalPrompt!(input);
+    };
+    const event = () => toolEvent({ tool: "read", sessionID: "ses_root", id: "loop-queue", input: { path: "same" } });
+    await h.ctx.emitTool("execute.before", event());
+    await assert.rejects(h.ctx.emitTool("execute.before", event()), isCode("GOV_LOOP_DETECTED"));
+    assert.deepEqual(deliveries, ["steer", "queue"]);
+  } finally { await h.cleanup(); }
+});
+
+test("interrupt API fault does not block the STOP prompt", async () => {
+  const h: Harness = await harness({ loop: { maxIdenticalToolCalls: 2 } });
+  try {
+    (h.ctx.client as any).session.interrupt = async () => { throw new Error("interrupt fault"); };
+    const event = () => toolEvent({ tool: "read", sessionID: "ses_root", id: "loop-fault", input: { path: "same" } });
+    await h.ctx.emitTool("execute.before", event());
+    await assert.rejects(h.ctx.emitTool("execute.before", event()), isCode("GOV_LOOP_DETECTED"));
+    assert.ok(h.ctx.prompts.some((x) => x.delivery === "steer"), "steer prompt must still be delivered");
+  } finally { await h.cleanup(); }
+});

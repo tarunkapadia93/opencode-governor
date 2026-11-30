@@ -84,6 +84,7 @@ export interface GovernorContext {
     readonly mcp?: { readonly list?: () => Promise<unknown> };
     readonly session?: {
       readonly get?: (input: { readonly sessionID: string }) => Promise<GovernorSessionInfo>;
+      readonly interrupt?: (input: { readonly sessionID: string }) => Promise<unknown>;
     };
     readonly model?: {
       readonly list?: (input?: { readonly location?: { readonly directory: string } }) => Promise<unknown>;
@@ -631,9 +632,18 @@ export async function setup(ctx: GovernorContext): Promise<() => Promise<void>> 
   const loopHandoverEmitted = new Set<string>();
   const safeLoopPrompt = async (sessionID: string, text: string): Promise<void> => {
     try {
-      await ctx.session.prompt?.({ sessionID, text, delivery: "queue" });
+      await ctx.client?.session?.interrupt?.({ sessionID });
     } catch {
-      // Prompt delivery is best effort; the structured error still rejects the call.
+      // Interrupt is best effort; the structured error still rejects the call.
+    }
+    try {
+      await ctx.session.prompt?.({ sessionID, text, delivery: "steer" });
+    } catch {
+      try {
+        await ctx.session.prompt?.({ sessionID, text, delivery: "queue" });
+      } catch {
+        // Prompt delivery is best effort; the structured error still rejects the call.
+      }
     }
   };
   const loopHandover = async (rootID: string, sessionID: string): Promise<string> => {
