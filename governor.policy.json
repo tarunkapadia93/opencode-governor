@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "budgets": {
+    "parentCycle": {
+      "limit": 999,
+      "resetOnChildReturn": true,
+      "resetOnIdle": true,
+      "countFailures": true,
+      "exemptTools": ["subagent", "task", "memory", "mcp__*"]
+    },
+    "subagent": {
+      "limitPerTask": 100,
+      "countFailures": true,
+      "exemptTools": ["subagent", "task", "memory", "mcp__*"]
+    },
+    "taskTotal": {
+      "limit": 0
+    },
+    "delegation": {
+      "maxDepth": 2,
+      "maxChildrenPerParent": 50,
+      "tools": ["subagent", "task"],
+      "blockSelfRecursion": true
+    }
+  },
+  "concurrency": {
+    "enabled": true,
+    "maxConcurrentSubagents": 1,
+    "subagentTools": ["subagent", "task"],
+    "releaseOnIdle": true,
+    "releaseOnError": true
+  },
+  "loop": {
+    "enabled": true,
+    "maxIdenticalToolCalls": 3,
+    "maxSimilarTextRepeats": 2,
+    "historyWindow": 10,
+    "minTextChars": 60,
+    "minTextLines": 0,
+    "detectSingleLine": true,
+    "fingerprintChars": 300,
+    "maxChunks": 5,
+    "chatHookEnabled": false
+  },
+  "dependencies": {
+    "enabled": true,
+    "requiredPlugins": [],
+    "optionalPlugins": ["opencode-dcp", "opencode-mem", "superpowers"],
+    "optionalMcp": ["graphify", "context7", "sequential-thinking"]
+  },
+  "handoff": {
+    "mode": "warn",
+    "maxInputTokens": 1500,
+    "maxOutputTokens": 1000,
+    "outputMode": "auto",
+    "requiredFields": [
+      "objective",
+      "workPerformed",
+      "filesChanged",
+      "findings",
+      "evidenceRefs",
+      "tests",
+      "risks",
+      "nextAction"
+    ]
+  },
+  "output": {
+    "maxToolTokens": 800,
+    "preserveFileParts": true,
+    "artifactDir": ".opencode/governor/artifacts",
+    "artifactPruning": {
+      "enabled": true,
+      "maxAgeDays": 7,
+      "maxFilesPerSession": 50,
+      "maxFilesTotal": 500,
+      "runOnIdle": true,
+      "dryRun": false
+    }
+  },
+  "inspection": {
+    "scriptsDir": "tools/opencode-governor/scripts",
+    "tmpDir": ".opencode/governor/tmp",
+    "defaultTimeoutMs": 60000,
+    "allowDestructive": false,
+    "maxOutputTokens": 500
+  },
+  "evidence": {
+    "enforce": true,
+    "maxContinuations": 3,
+    "android": {
+      "enabled": true,
+      "requireBuild": true,
+      "requireTests": true,
+      "requireAidlOnAidlChange": true,
+      "requireJniOnNativeChange": true,
+      "requireAdb": false,
+      "requireManualLogs": false
+    },
+    "requireGraphifyForArchitecture": false,
+    "requireContext7ForLibraryWork": false,
+    "requireMemoryForDebugging": false
+  },
+  "checkpoints": {
+    "maxTokens": 8192,
+    "instructionKey": "governor.checkpoint",
+    "everyToolCalls": 10
+  },
+  "attention": {
+    "activeContextTokens": 0,
+    "compactMode": "auto",
+    "compactAt": 0.85,
+    "handoverEnabled": true,
+    "handoverAt": 0.7,
+    "minCallsBetweenCompactions": 8,
+    "retries": 1,
+    "nudgeAt": 0.6,
+    "nudgeCooldownCalls": 5
+  },
+  "agents": {},
+  "tasks": {}
+}

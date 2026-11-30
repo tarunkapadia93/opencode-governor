@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "scripts": [
+    {
+      "name": "repo-status",
+      "path": "inspect/repo-status.mjs",
+      "description": "Compact git status: branch, clean flag, changed files",
+      "readOnly": true,
+      "timeoutMs": 15000
+    },
+    {
+      "name": "android-aidl",
+      "path": "android/inspect-aidl.mjs",
+      "description": "Inventory AIDL files and surface declarations that need Java/Kotlin parity review",
+      "readOnly": true,
+      "timeoutMs": 30000
+    },
+    {
+      "name": "android-jni",
+      "path": "android/inspect-jni.mjs",
+      "description": "Inventory native sources and JNI entry points for AIDL/JNI consistency review",
+      "readOnly": true,
+      "timeoutMs": 30000
+    },
+    {
+      "name": "android-lifecycle",
+      "path": "android/inspect-lifecycle.mjs",
+      "description": "Inventory Android manifest components for lifecycle and recovery review",
+      "readOnly": true,
+      "timeoutMs": 30000
+    }
+  ]
+}

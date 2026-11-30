@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { parseGovernorError } from "../src/errors.ts";
+import { LoopDetector } from "../src/loop.ts";
+
+function expectTrip(error: unknown) {
+  const payload = parseGovernorError((error as Error).message);
+  assert.ok(payload, "expected a GOV_* payload");
+  assert.equal(payload.code, "GOV_LOOP_DETECTED");
+  return payload;
+}
+
+function expectToolTrip(
+  detector: LoopDetector,
+  count: number,
+  sessionID: string,
+  tool = "bash",
+  args: unknown = { cmd: "x" }
+) {
+  assert.throws(
+    () => {
+      for (let i = 0; i < count; i += 1) detector.observeTool(tool, args, sessionID);
+    },
+    (error: unknown) => {
+      expectTrip(error);
+      return true;
+    }
+  );
+}
+
+test("three identical tool signatures trip stage 1 and clear history", () => {
+  const detector = new LoopDetector();
+  detector.observeTool("bash", { cmd: "x" }, "ses_a");
+  detector.observeTool("bash", { cmd: "x" }, "ses_a");
+  assert.equal(detector.stage("ses_a"), 0);
+  assert.throws(
+    () => detector.observeTool("bash", { cmd: "x" }, "ses_a"),
+    (error: unknown) => {
+      const payload = expectTrip(error);
+      assert.equal(payload.sessionID, "ses_a");
+      assert.equal(payload.pattern, "identical-tool");
+      assert.equal(payload.limit, 3);
+      assert.equal(payload.used, 3);
+      assert.equal(payload.stage, 1);
+      return true;
+    }
+  );
+  assert.equal(detector.stage("ses_a"), 1);
+  detector.observeTool("bash", { cmd: "x" }, "ses_a");
+  detector.observeTool("bash", { cmd: "x" }, "ses_a");
+  assert.equal(detector.stage("ses_a"), 1, "history was cleared, so stage must not advance yet");
+});
+
+test("different args in the window do not trip", () => {
+  const detector = new LoopDetector();
+  for (let i = 0; i < 8; i += 1) detector.observeTool("bash", { cmd: `x${i}` }, "ses_b");
+  assert.equal(detector.stage("ses_b"), 0);
+});
+
+test("history window evicts old signatures", () => {
+  const detector = new LoopDetector({ maxIdenticalToolCalls: 3, historyWindow: 3 });
+  detector.observeTool("bash", { cmd: "a" }, "ses_c");
+  detector.observeTool("bash", { cmd: "a" }, "ses_c");
+  detector.observeTool("bash", { cmd: "z" }, "ses_c");
+  detector.observeTool("bash", { cmd: "a" }, "ses_c");
+  detector.observeTool("bash", { cmd: "a" }, "ses_c");
+  assert.equal(detector.stage("ses_c"), 0, "evicted signatures must not accumulate");
+  assert.throws(() => detector.observeTool("bash", { cmd: "a" }, "ses_c"), /GOV_LOOP_DETECTED/);
+});
+
+test("a single repeated line trips with minTextChars:0 and detectSingleLine:true", () => {
+  const detector = new LoopDetector({ minTextChars: 0 });
+  detector.observeText("still stuck on the same line", "ses_d");
+  assert.throws(
+    () => detector.observeText("still stuck on the same line", "ses_d"),
+    (error: unknown) => {
+      const payload = expectTrip(error);
+      assert.equal(payload.pattern, "single-line");
+      assert.equal(payload.limit, 2);
+      assert.equal(payload.used, 2);
+      assert.equal(payload.stage, 1);
+      return true;
+    }
+  );
+});
+
+test("long multi-line text trips on a shared fingerprint", () => {
+  const detector = new LoopDetector();
+  const first = `${"A".repeat(160)}\n${"B".repeat(160)}\nfirst tail`;
+  const second = `${"A".repeat(160)}\n${"B".repeat(160)}\nsecond tail`;
+  detector.observeText(first, "ses_e");
+  assert.throws(
+    () => detector.observeText(second, "ses_e"),
+    (error: unknown) => {
+      assert.equal(expectTrip(error).pattern, "similar-text");
+      return true;
+    }
+  );
+});
+
+test("format gates suppress short text and disabled single-line detection", () => {
+  const gated = new LoopDetector({ minTextChars: 100, minTextLines: 2, detectSingleLine: false });
+  gated.observeText("too short", "ses_f");
+  gated.observeText("too short", "ses_f");
+
+  const lines = new LoopDetector({ minTextLines: 3 });
+  const text = "line one\nline two";
+  lines.observeText(text, "ses_g");
+  lines.observeText(text, "ses_g");
+
+  const single = new LoopDetector({ detectSingleLine: false });
+  single.observeText("one line", "ses_h");
+  single.observeText("one line", "ses_h");
+
+  assert.equal(gated.stage("ses_f"), 0);
+  assert.equal(lines.stage("ses_g"), 0);
+  assert.equal(single.stage("ses_h"), 0);
+});
+
+test("stage advances from 1 to 2 on a later loop", () => {
+  const detector = new LoopDetector();
+  expectToolTrip(detector, 3, "ses_i");
+  assert.equal(detector.stage("ses_i"), 1);
+  expectToolTrip(detector, 3, "ses_i");
+  assert.equal(detector.stage("ses_i"), 2);
+});
+
+test("reset clears one session's history and stage", () => {
+  const detector = new LoopDetector();
+  expectToolTrip(detector, 3, "ses_j");
+  detector.observeTool("bash", { cmd: "y" }, "ses_k");
+  detector.reset("ses_j");
+  assert.equal(detector.stage("ses_j"), 0);
+  assert.equal(detector.stage("ses_k"), 0);
+  expectToolTrip(detector, 3, "ses_j");
+  assert.equal(detector.stage("ses_j"), 1);
+});
+
+test("enabled:false never trips", () => {
+  const detector = new LoopDetector({ enabled: false });
+  assert.doesNotThrow(() => {
+    for (let i = 0; i < 10; i += 1) detector.observeTool("bash", { cmd: "x" }, "ses_l");
+  });
+  assert.equal(detector.stage("ses_l"), 0);
+});
+
+test("internal faults fail open", () => {
+  const detector = new LoopDetector();
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+  assert.doesNotThrow(() => {
+    for (let i = 0; i < 5; i += 1) detector.observeTool("bash", circular, "ses_m");
+  });
+  assert.doesNotThrow(() => {
+    for (let i = 0; i < 5; i += 1) detector.observeText(null as unknown as string, "ses_m");
+  });
+  assert.equal(detector.stage("ses_m"), 0);
+});
+
+test("observeTool also accepts an event object", () => {
+  const detector = new LoopDetector();
+  const event = { tool: "bash", args: { cmd: "x" }, sessionID: "ses_n" };
+  detector.observeTool(event);
+  detector.observeTool(event);
+  assert.throws(() => detector.observeTool(event), /GOV_LOOP_DETECTED/);
+});
+
+test("default policy ignores short repeated text under 60 chars", () => {
+  const detector = new LoopDetector();
+  for (let i = 0; i < 4; i += 1) detector.observeText("stuck again", "ses_short_default");
+  assert.equal(detector.stage("ses_short_default"), 0);
+});
+
+test("system-role and governor-owned injected text never trip", () => {
+  const detector = new LoopDetector();
+  const checkpoint = "[governor checkpoint] ".repeat(6);
+  for (let i = 0; i < 4; i += 1) detector.observeText(checkpoint, "ses_injected", "system");
+  const nudge = `GOV_CONTEXT_NUDGE: ${checkpoint}`;
+  for (let i = 0; i < 4; i += 1) detector.observeText(nudge, "ses_injected", "assistant");
+  assert.equal(detector.stage("ses_injected"), 0);
+});
+
+test("unrelated no-arg tool calls with distinct call IDs do not trip", () => {
+  const detector = new LoopDetector();
+  for (const id of ["b1", "b2", "b3"]) detector.observeTool("bash", undefined, "ses_noarg", id);
+  for (const id of ["r1", "r2", "r3"]) detector.observeTool("read", undefined, "ses_noarg", id);
+  assert.equal(detector.stage("ses_noarg"), 0);
+});
+
+test("genuine repeated long assistant text still trips", () => {
+  const detector = new LoopDetector();
+  const text = "I keep repeating the same long reasoning without making progress. ".repeat(8);
+  detector.observeText(text, "ses_long", "assistant");
+  assert.throws(
+    () => detector.observeText(`${text} tail`, "ses_long", "assistant"),
+    /GOV_LOOP_DETECTED/,
+  );
+  assert.equal(detector.stage("ses_long"), 1);
+});
+
+test("genuine identical tool calls with the same non-empty args still trip", () => {
+  const detector = new LoopDetector();
+  expectToolTrip(detector, 3, "ses_same_args", "bash", { cmd: "x" });
+});

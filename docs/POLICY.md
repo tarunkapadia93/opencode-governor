@@ -1,0 +1,228 @@
+# Policy reference
+
+Version 1 JSON. The canonical file is
+`tools/opencode-governor/governor.policy.json`. Invalid versions, unknown keys,
+wrong types, negative numbers (except where unlimited is encoded as `0`), and
+invalid enums are rejected with `GOV_POLICY_INVALID` plus a list of issues.
+
+Precedence: built-in defaults < policy file < `tasks.<profile>` < `agents.<agent>`.
+Agent overrides win over task overrides. Overrides are deep-merged; arrays are
+replaced, not concatenated.
+
+Active-model context lookup is location-aware: `model.list` is queried with the
+plugin's `location.directory` so location-specific `limit.context` values win.
+Attention thresholds resolve as: session metadata `governorContextTokens`, env
+`GOVERNOR_CONTEXT_TOKENS`, active model `limit.context`, explicit policy, then
+UNKNOWN (0). Config-file detection is debug-only, never authoritative; when
+UNKNOWN, no nudge, handover or compaction is emitted and stale nudge text is
+cleared.
+
+## output artifacts
+
+Oversized tool and handoff results are written under `output.artifactDir`. Scoped
+writes use `<artifactDir>/<kind>/<safe(sessionID)>/<safe(title)>/<stamp>-<safe(id)>.<ext>`
+so each session/title owns a folder. The title is a short slug of the first
+recorded task objective, or `untitled`. Unscoped writes keep the legacy
+`<artifactDir>/<kind>/<stamp>-<id>.<ext>` layout. Path segments are sanitized to
+letters, digits, `.`, `_` and `-`, trimmed of underscores, capped at 120
+characters, and checked for containment; traversal attempts are rejected.
+
+```jsonc
+"output": {
+  "artifactPruning": {
+    "enabled": true,          // false disables all pruning
+    "maxAgeDays": 7,          // remove files older than this (1+)
+    "maxFilesPerSession": 50, // per scoped folder, keep newest (1+)
+    "maxFilesTotal": 500,     // store-wide cap, keep newest (1+)
+    "runOnIdle": true,        // best-effort prune on root idle
+    "dryRun": false           // report without deleting
+  }
+}
+```
+
+Pruning is retention-only: removed artifacts are not recoverable. It walks only
+inside the store root, ignores symlinks, and fails open on internal faults, so a
+pruning error never blocks a tool call or idle hook. Use `governor artifacts
+prune [--dry-run]` to run it manually and `governor artifacts stats` to count
+files by folder.
+
+## budgets
+
+```jsonc
+"budgets": {
+  "parentCycle": {
+    "limit": 5,              // 1+; parent normal tool calls per cycle
+    "resetOnChildReturn": true,
+    "countFailures": true,   // failed and rejected attempts still count
+    "exemptTools": ["subagent", "task"]
+  },
+  "subagent": { "limitPerTask": 5, "countFailures": true },
+  "taskTotal": { "limit": 0 },   // 0 = unlimited; cumulative across all sessions
+  "delegation": {
+    "maxDepth": 2,
+    "maxChildrenPerParent": 50,
+    "tools": ["subagent", "task"],
+    "blockSelfRecursion": true // same agent + objective hash in the chain
+  }
+}
+```
+
+Delegation tools are exempt from the parent cycle but count toward the task
+total and are checked against depth/children/recursion limits. A child return
+(the child session going idle with no background work) resets the parent cycle
+exactly once per child.
+
+## dependencies
+
+```jsonc
+"dependencies": {
+  "enabled": true,
+  "requiredPlugins": [],   // missing => observe mode (no hard rejections)
+  "optionalPlugins": ["opencode-dcp", "opencode-mem", "superpowers"],
+  "optionalMcp": ["graphify", "context7", "sequential-thinking"]
+}
+```
+
+Dependencies come from live plugin/MCP lists plus global and project `opencode.json(c)`; `GOVERNOR_CONFIG_HOME` overrides the global config location (used by tests).
+The governor probes `ctx.plugin.list()` and, when exposed by the host, the MCP
+server list at setup. Results are normalized (version suffixes stripped),
+cached in `ctx.storage`-independent state, and mirrored to
+`.opencode/governor/dependencies.json` for `governor deps`. A failed or missing
+listing API is treated as "unknown", never as a fatal error. If a **required**
+plugin is absent, enforcement fails open: calls are still counted but never
+rejected.
+
+## concurrency and loop (governor-owned)
+
+```jsonc
+"concurrency": {
+  "enabled": true,
+  "maxConcurrentSubagents": 1, // enforced by the governor, not a plugin
+  "subagentTools": ["subagent", "task"],
+  "releaseOnIdle": true,
+  "releaseOnError": true
+},
+"loop": {
+  "enabled": true,             // loop detection owned by the governor
+  "minTextChars": 60,           // assistant text must be at least 60 chars
+  "minTextLines": 0,            // multiline text may substitute 30 lines
+  "detectSingleLine": true,     // only assistant-authored text is observed
+  "chatHookEnabled": false     // context hook is used instead
+}
+```
+
+The old `local.serial-subagents` and `local.loop-breaker` plugins are retired
+by config disable entries; all thresholds above come from this policy. Stage 1
+injects a STOP/objective prompt; stage 2 writes a checkpoint and handover.
+
+## handoff
+
+```jsonc
+"handoff": {
+  "mode": "warn",           // off | warn | enforce
+  "maxInputTokens": 1200,   // 0 disables the cap
+  "maxOutputTokens": 900,
+  "outputMode": "auto",     // auto | governor | external
+  "requiredFields": [
+    "objective", "workPerformed", "filesChanged", "findings",
+    "evidenceRefs", "tests", "risks", "nextAction"
+  ]
+}
+```
+
+- Oversized prompts are rejected with `GOV_HANDOFF_TOO_LARGE` before execution.
+- `warn` appends the handoff template to the prompt; `enforce` rejects missing
+  fields with `GOV_HANDOFF_INVALID`.
+- Accepted formats: a fenced ```handoff JSON block or `## Heading` sections.
+- `outputMode: "external"` leaves DCP in charge of subagent result compaction;
+  `auto` does the same when DCP is detected.
+
+## output, inspection
+
+```jsonc
+"output": { "maxToolTokens": 800, "preserveFileParts": true, "artifactDir": ".opencode/governor/artifacts" },
+"inspection": {
+  "scriptsDir": "tools/opencode-governor/scripts",
+  "tmpDir": ".opencode/governor/tmp",
+  "defaultTimeoutMs": 60000,
+  "allowDestructive": false,
+  "maxOutputTokens": 500
+}
+```
+
+Truncation stores the complete result as an artifact and appends a readable
+`[governor: full output saved to ...]` marker. File/image parts are preserved.
+A successful inspection script never counts as build/test validation.
+
+## evidence
+
+```jsonc
+"evidence": {
+  "enforce": true,
+  "maxContinuations": 3,
+  "android": {
+    "enabled": true, "requireBuild": true, "requireTests": true,
+    "requireAidlOnAidlChange": true, "requireJniOnNativeChange": true,
+    "requireAdb": false, "requireManualLogs": false
+  },
+  "requireGraphifyForArchitecture": false,
+  "requireContext7ForLibraryWork": false,
+  "requireMemoryForDebugging": false
+}
+```
+
+ Gates are conditional: an Android task is inferred from changed files or
+ commands. Changing an `.aidl` file adds the `aidl` gate; changing native/JNI
+ sources adds the `jni` gate. Evidence comes from shell/command results with
+ `exitCode === 0`, never from prose.
+
+## checkpoints, attention
+
+```jsonc
+"checkpoints": { "maxTokens": 600, "instructionKey": "governor.checkpoint", "everyToolCalls": 10 },
+"attention": {
+  "activeContextTokens": 0, "compactMode": "auto",
+  "compactAt": 0.85, "handoverEnabled": true, "handoverAt": 0.7,
+  "minCallsBetweenCompactions": 8, "retries": 1,
+  "nudgeAt": 0.6, "nudgeCooldownCalls": 5
+}
+```
+
+`compactMode`:
+
+- `external` ? never request compaction (use this when another plugin owns it).
+- `auto` ? defer to DCP when detected; otherwise request native compaction.
+- `request` ? governor may request compaction even when DCP is installed.
+
+When `handoverEnabled` is true and estimated usage reaches `handoverAt` of the
+limit, the governor emits `GOV_HANDOVER_REQUIRED`, writes a resume file to
+`.opencode/governor/handovers/<sessionID>.md`, and makes **no** native compact
+request. DCP owns context management in `auto` mode; OpenCode's built-in
+compaction is a last-resort fallback the governor tries never to reach. Read a
+saved handover with `governor handover <sessionID>` and start a new session from
+its objective, acceptance criteria and next action.
+
+The nudge is emitted at `nudgeAt` of the limit, at most once every
+`nudgeCooldownCalls` tool calls, as `governor.context-nudge` with used/max,
+remaining and a directive. Approved ruling: DCP is authoritative for
+compaction only; in external/auto modes the governor still emits the nudge as
+informational context and never forces a compaction.
+
+Token counts use the labeled `estimate:chars4` tokenizer unless a real
+tokenizer is supplied by an integrator; estimates are always marked as such in
+errors and evidence.
+
+## Example override
+
+```json
+{
+  "version": 1,
+  "agents": { "explore": { "budgets": { "subagent": { "limitPerTask": 3 } } } },
+  "tasks": { "hotfix": { "budgets": { "parentCycle": { "limit": 8 }, "taskTotal": { "limit": 40 } } } }
+}
+```
+
+When activeContextTokens is 0, the context window is resolved dynamically for every context evaluation, in this order: (1) the active session model's limit.context from the OpenCode V2 client (session.get then model.list, cached per providerID/modelID but re-checked on every evaluation), (2) the GOVERNOR_CONTEXT_TOKENS environment variable, (3) an explicit policy activeContextTokens greater than 0, (4) config-file detection, (5) no limit. Switching models mid-session immediately retargets nudge, handover and compaction thresholds, including to a smaller window, and resets the nudge latch/cooldown when the model ref changes. Client faults fail open to the next source. No guessed limit means no handover/compaction, leaving DCP in charge.
+## File format hygiene
+
+All changes and tool inputs must be UTF-8-compatible, ASCII-only and free of a BOM. File writes must additionally use LF line endings. The fixed convention lives in src/hygiene.ts; it has no policy knobs and rejects violations with GOV_FILE_FORMAT, including a line number. Internal faults in the hygiene helpers fail open.

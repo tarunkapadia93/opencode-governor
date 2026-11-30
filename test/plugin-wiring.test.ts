@@ -1,0 +1,232 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, readdir } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { ConcurrencyGuard } from "../src/concurrency.ts";
+import { parseGovernorError } from "../src/errors.ts";
+import { LoopDetector } from "../src/loop.ts";
+import { setup } from "../src/plugin.ts";
+import { stateKeys, type TaskState } from "../src/state.ts";
+import { fakeContext, toolEvent, writePolicy } from "./fake-ctx.ts";
+
+type Harness = Awaited<ReturnType<typeof harness>>;
+
+async function harness(overrides: unknown = {}) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "governor-wiring-"));
+  const configHome = await mkdtemp(path.join(os.tmpdir(), "governor-wiring-cfg-"));
+  await writePolicy(directory, {
+    handoff: { mode: "off" },
+    evidence: { enforce: false },
+    attention: { compactMode: "external" },
+    checkpoints: { everyToolCalls: 0 },
+    ...(overrides as object),
+  });
+  const previous = process.env.GOVERNOR_CONFIG_HOME;
+  process.env.GOVERNOR_CONFIG_HOME = configHome;
+  const restore = (): void => {
+    if (previous === undefined) delete process.env.GOVERNOR_CONFIG_HOME;
+    else process.env.GOVERNOR_CONFIG_HOME = previous;
+  };
+  try {
+    const ctx = await fakeContext({
+      directory,
+      nodes: [{ sessionID: "ses_root", agent: "build" }],
+    });
+    const cleanupPlugin = await setup(ctx);
+    return {
+      ctx,
+      directory,
+      cleanup: async () => {
+        await cleanupPlugin();
+        restore();
+      },
+    };
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
+function isCode(code: string): (error: unknown) => boolean {
+  return (error: unknown) =>
+    parseGovernorError((error as Error).message)?.code === code;
+}
+
+function afterEvent(
+  input: ReturnType<typeof toolEvent>,
+  status: "completed" | "error" = "completed",
+) {
+  return {
+    ...input,
+    status,
+    ...(status === "error"
+      ? { error: new Error("tool failed") }
+      : { result: { content: "ok", output: {}, metadata: {} } }),
+  };
+}
+
+test("concurrency limit rejects a second active subagent before tool execution", async () => {
+  const h: Harness = await harness({ concurrency: { maxConcurrentSubagents: 1 } });
+  try {
+    await h.ctx.emitTool(
+      "execute.before",
+      toolEvent({ tool: "subagent", sessionID: "ses_root", id: "call-1", input: { prompt: "work" } }),
+    );
+    await assert.rejects(
+      h.ctx.emitTool(
+        "execute.before",
+        toolEvent({ tool: "subagent", sessionID: "ses_root", id: "call-2", input: { prompt: "work" } }),
+      ),
+      isCode("GOV_CONCURRENCY_LIMIT"),
+      "second active subagent must be rejected",
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("execute.after releases the concurrency slot, including on error status", async () => {
+  const h: Harness = await harness({ concurrency: { maxConcurrentSubagents: 1 } });
+  try {
+    const first = toolEvent({ tool: "subagent", sessionID: "ses_root", id: "call-1", input: { prompt: "work" } });
+    await h.ctx.emitTool("execute.before", first);
+    await assert.rejects(
+      h.ctx.emitTool(
+        "execute.before",
+        toolEvent({ tool: "task", sessionID: "ses_root", id: "call-2", input: { prompt: "work" } }),
+      ),
+      isCode("GOV_CONCURRENCY_LIMIT"),
+    );
+    await h.ctx.emitTool("execute.after", afterEvent(first, "error"));
+    await h.ctx.emitTool(
+      "execute.before",
+      toolEvent({ tool: "subagent", sessionID: "ses_root", id: "call-2", input: { prompt: "work" } }),
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("loop stage 1 rejects the repeating call and injects a STOP/objective prompt", async () => {
+  const h: Harness = await harness({ loop: { maxIdenticalToolCalls: 2 } });
+  try {
+    let n = 0;
+    const event = () =>
+      toolEvent({ tool: "bash", sessionID: "ses_root", id: `b-${++n}`, input: { cmd: "same" } });
+    await h.ctx.emitTool("execute.before", event());
+    await assert.rejects(h.ctx.emitTool("execute.before", event()), isCode("GOV_LOOP_DETECTED"));
+    assert.equal(h.ctx.prompts.length, 1, "stage 1 must inject one prompt");
+    assert.match(h.ctx.prompts[0]!.text, /STOP/);
+    assert.match(h.ctx.prompts[0]!.text, /objective/i);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("loop stage 2 writes checkpoint/handover with first-write-wins objective and hands back", async () => {
+  const h: Harness = await harness({ loop: { maxIdenticalToolCalls: 2 } });
+  try {
+    const taskKey = stateKeys.task("ses_root");
+    // Seed the objective through the plugin's own first-write-wins path.
+    await h.ctx.emitTool(
+      "execute.before",
+      toolEvent({ tool: "read", sessionID: "ses_root", id: "seed-alpha", input: { prompt: "Objective ALPHA" } }),
+    );
+    let n = 0;
+    const event = (input: unknown = { cmd: "same" }) =>
+      toolEvent({ tool: "bash", sessionID: "ses_root", id: `s-${++n}`, input });
+    await h.ctx.emitTool("execute.before", event());
+    await assert.rejects(h.ctx.emitTool("execute.before", event()), isCode("GOV_LOOP_DETECTED"));
+    h.ctx.prompts.length = 0;
+    await h.ctx.emitTool("execute.before", event());
+    await assert.rejects(h.ctx.emitTool("execute.before", event()), isCode("GOV_LOOP_DETECTED"));
+
+    const handback = h.ctx.prompts.find((p) => /hand back|new session/i.test(p.text));
+    assert.ok(handback, "stage 2 must inject a hand-back prompt");
+    const handoverPath = path.join(
+      h.directory,
+      ".opencode",
+      "governor",
+      "handovers",
+      "ses_root.md",
+    );
+    const handover = await readFile(handoverPath, "utf8");
+    assert.match(handover, /Objective ALPHA/);
+    assert.doesNotMatch(handover, /Objective BETA/);
+    const checkpointFiles = await readdir(
+      path.join(h.directory, ".opencode", "governor", "checkpoints"),
+    );
+    assert.ok(checkpointFiles.some((name) => name.endsWith(".json")), "checkpoint must be persisted");
+
+    await h.ctx.emitTool(
+      "execute.before",
+      toolEvent({ tool: "read", sessionID: "ses_root", id: "later", input: { prompt: "Objective BETA" } }),
+    );
+    const task = (await h.ctx.storage.get(taskKey)) as TaskState | undefined;
+    assert.equal(task?.objective, "Objective ALPHA", "objective must be first-write-wins");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("repeated text in the context hook triggers loop escalation without breaking attention", async () => {
+  const h: Harness = await harness({ loop: { maxSimilarTextRepeats: 2 } });
+  try {
+    const contextInput = (text: string) => ({
+      sessionID: "ses_root",
+      agent: "build",
+      messages: [{ role: "assistant", parts: [{ type: "text", text }] }],
+    });
+    const repeated = "still stuck on the same long line and refusing to move forward with the task";
+    await h.ctx.emit("context", contextInput(repeated));
+    await h.ctx.emit("context", contextInput(repeated));
+    assert.ok(
+      h.ctx.prompts.some((p) => /STOP/.test(p.text)),
+      "repeated text must inject a STOP prompt",
+    );
+    assert.equal(h.ctx.compacts.length, 0, "loop detection must not trigger compaction");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("normal tools and non-repeating text are unaffected", async () => {
+  const h: Harness = await harness();
+  try {
+    for (const id of ["r1", "r2", "r3"]) {
+      await h.ctx.emitTool(
+        "execute.before",
+        toolEvent({ tool: "read", sessionID: "ses_root", id, input: { path: `/tmp/${id}` } }),
+      );
+      await h.ctx.emitTool("execute.after", afterEvent(
+        toolEvent({ tool: "read", sessionID: "ses_root", id, input: { path: `/tmp/${id}` } }),
+      ));
+    }
+    assert.equal(h.ctx.prompts.length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("internal faults in the new guards fail open", async () => {
+  const originalConcurrency = ConcurrencyGuard.prototype.before;
+  const originalLoop = LoopDetector.prototype.observeTool;
+  ConcurrencyGuard.prototype.before = () => { throw new Error("internal fault"); };
+  LoopDetector.prototype.observeTool = () => { throw new Error("internal fault"); };
+  try {
+    const h: Harness = await harness();
+    try {
+      await h.ctx.emitTool(
+        "execute.before",
+        toolEvent({ tool: "subagent", sessionID: "ses_root", id: "fault-1", input: { prompt: "work" } }),
+      );
+      assert.equal(h.ctx.prompts.length, 0);
+    } finally {
+      await h.cleanup();
+    }
+  } finally {
+    ConcurrencyGuard.prototype.before = originalConcurrency;
+    LoopDetector.prototype.observeTool = originalLoop;
+  }
+});

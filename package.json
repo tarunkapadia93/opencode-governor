@@ -1,0 +1,12 @@
+{
+  "name": "opencode-governor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Runtime execution, attention, evidence, and continuity governor for OpenCode v2",
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "bench": "node bench/governor.bench.ts",
+    "governor": "node bin/governor.mjs"
+  }
+}

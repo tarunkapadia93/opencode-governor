@@ -1,0 +1,41 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Local plugins in .opencode/plugins/ are auto-discovered and are not listed here:
+  // graphify.js (code graph), loop-breaker.ts (stall guard), serial-subagents.ts (worker queue),
+  // opencode-governor.ts (this plugin).
+
+  "plugins": [
+    // Process skills: TDD, systematic debugging and structured workflows for a weak local model.
+    "superpowers@git+https://github.com/obra/superpowers.git",
+    // DCP owns context management so OpenCode's built-in compaction is never the first resort.
+    "@tarquinen/opencode-dcp@latest",
+    // Persistent memory: carries decisions across sessions without replaying the transcript.
+    "opencode-mem@latest"
+  ],
+
+  // MCP servers the governor detects for dependency checks and the agents actually use.
+  "mcp": {
+    "servers": {
+      // Codebase graph queries without grepping raw source; update with graphify update .
+      "graphify": {
+        "type": "local",
+        "command": ["C:\\Users\\Tarun_Kapadia\\AppData\\Local\\Programs\\Python\\Python311\\Scripts\\graphify-mcp.exe"],
+        "protocol": "legacy"
+      },
+      // Up-to-date library/API docs instead of relying on stale model memory.
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp",
+        "protocol": "legacy",
+        "oauth": false
+      },
+      // Explicit step-by-step reasoning scaffold for small models with weak attention.
+      "sequential-thinking": {
+        "type": "local",
+        "command": ["npx.cmd", "-y", "@modelcontextprotocol/server-sequential-thinking"],
+        "protocol": "legacy"
+      }
+    }
+  }
+}
