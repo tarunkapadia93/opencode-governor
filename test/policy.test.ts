@@ -15,12 +15,14 @@ import {
 import { countTokens, estimateTokenizer, truncateToTokens } from "../src/tokens.ts";
 
 test("default budgets match the required initial policy", () => {
-  assert.equal(DEFAULT_POLICY.budgets.parentCycle.limit, 5);
-  assert.equal(DEFAULT_POLICY.budgets.subagent.limitPerTask, 5);
+  assert.equal(DEFAULT_POLICY.budgets.parentCycle.limit, 30);
+  assert.equal(DEFAULT_POLICY.budgets.subagent.limitPerTask, 0);
+  assert.equal(DEFAULT_POLICY.budgets.taskTotal.limit, 300);
   assert.equal(DEFAULT_POLICY.budgets.delegation.maxDepth, 2);
-  assert.equal(DEFAULT_POLICY.budgets.delegation.maxChildrenPerParent, 50);
+  assert.equal(DEFAULT_POLICY.budgets.delegation.maxChildrenPerParent, 0);
   assert.equal(DEFAULT_POLICY.budgets.parentCycle.resetOnChildReturn, true);
   assert.equal(DEFAULT_POLICY.budgets.parentCycle.countFailures, true);
+  assert.deepEqual(DEFAULT_POLICY.budgets.parentCycle.exemptTools, ["subagent", "task", "memory", "mcp__*"]);
 });
 
 test("unknown policy versions are rejected with machine-readable issues", () => {
@@ -76,7 +78,7 @@ test("artifacts round-trip and block path escapes", async () => {
 });
 
 test("delegation children default allows many fresh workers", () => {
-  assert.equal(DEFAULT_POLICY.budgets.delegation.maxChildrenPerParent, 50);
+  assert.equal(DEFAULT_POLICY.budgets.delegation.maxChildrenPerParent, 0);
 });
 
 test("concurrency defaults keep one active subagent", () => {
@@ -89,13 +91,13 @@ test("concurrency defaults keep one active subagent", () => {
   });
 });
 
-test("loop defaults detect single lines without text minimums", () => {
+test("loop defaults use the approved sane thresholds", () => {
   assert.deepEqual(DEFAULT_POLICY.loop, {
     enabled: true,
-    maxIdenticalToolCalls: 3,
-    maxSimilarTextRepeats: 2,
+    maxIdenticalToolCalls: 5,
+    maxSimilarTextRepeats: 3,
     historyWindow: 10,
-    minTextChars: 60,
+    minTextChars: 120,
     minTextLines: 0,
     detectSingleLine: true,
     fingerprintChars: 300,
@@ -112,17 +114,11 @@ test("attention nudge defaults are proactive", () => {
 test("invalid concurrency, loop, and nudge values fail with GOV_POLICY_INVALID", () => {
   const invalids: unknown[] = [
     { concurrency: { enabled: "yes" } },
-    { concurrency: { maxConcurrentSubagents: -1 } },
     { concurrency: { subagentTools: "subagent" } },
     { loop: { enabled: 1 } },
-    { loop: { historyWindow: -1 } },
     { loop: { detectSingleLine: "true" } },
-    { attention: { nudgeAt: -1 } },
-    { attention: { nudgeAt: 0 } },
     { attention: { nudgeAt: 2 } },
-    { attention: { nudgeCooldownCalls: -1 } },
     { attention: { activeContextTokens: -1 } },
-    { budgets: { delegation: { maxChildrenPerParent: -1 } } },
   ];
   for (const override of invalids) {
     assert.throws(
@@ -151,13 +147,38 @@ test("resolved policies retain the new namespaces", async () => {
   assert.deepEqual(resolved.loop, DEFAULT_POLICY.loop);
 });
 
-test("checked-in policy exposes new namespaces and keeps raised limits", async () => {
+test("checked-in policy exposes new namespaces and keeps approved limits", async () => {
   const policy = await loadPolicy({ path: path.join(import.meta.dirname, "..", "governor.policy.json") });
-  assert.equal(policy.budgets.delegation.maxChildrenPerParent, 50);
-  assert.ok(policy.budgets.parentCycle.limit >= 200);
-  assert.ok(policy.budgets.subagent.limitPerTask >= 50);
+  assert.equal(policy.budgets.delegation.maxChildrenPerParent, 0);
+  assert.equal(policy.budgets.parentCycle.limit, 30);
+  assert.equal(policy.budgets.subagent.limitPerTask, 0);
   assert.deepEqual(policy.concurrency, DEFAULT_POLICY.concurrency);
   assert.deepEqual(policy.loop, DEFAULT_POLICY.loop);
   assert.equal(policy.attention.nudgeAt, 0.6);
   assert.equal(policy.attention.nudgeCooldownCalls, 5);
+});
+
+test("shipped defaults are sane and consistent between DEFAULT_POLICY and governor.policy.json", async () => {
+  const assertApproved = (p: typeof DEFAULT_POLICY, label: string) => {
+    assert.equal(p.budgets.parentCycle.limit, 30, `${label}: budgets.parentCycle.limit`);
+    assert.equal(p.budgets.subagent.limitPerTask, 0, `${label}: budgets.subagent.limitPerTask`);
+    assert.equal(p.budgets.taskTotal.limit, 300, `${label}: budgets.taskTotal.limit`);
+    assert.equal(p.budgets.delegation.maxChildrenPerParent, 0, `${label}: maxChildrenPerParent`);
+    assert.equal(p.concurrency.maxConcurrentSubagents, 1, `${label}: maxConcurrentSubagents`);
+    assert.equal(p.loop.maxIdenticalToolCalls, 5, `${label}: maxIdenticalToolCalls`);
+    assert.equal(p.loop.maxSimilarTextRepeats, 3, `${label}: maxSimilarTextRepeats`);
+    assert.equal(p.loop.minTextChars, 120, `${label}: minTextChars`);
+    assert.equal(p.attention.nudgeAt, 0.6, `${label}: nudgeAt`);
+    assert.equal(p.attention.handoverAt, 0.7, `${label}: handoverAt`);
+    assert.equal(p.attention.compactAt, 0.85, `${label}: compactAt`);
+    assert.equal(p.attention.activeContextTokens, 0, `${label}: activeContextTokens`);
+    assert.equal(p.attention.nudgeCooldownCalls, 5, `${label}: nudgeCooldownCalls`);
+    assert.equal(p.checkpoints.everyToolCalls, 10, `${label}: everyToolCalls`);
+    assert.equal(p.output.maxToolTokens, 20000, `${label}: maxToolTokens`);
+  };
+  assertApproved(DEFAULT_POLICY, "DEFAULT_POLICY");
+  assertApproved(
+    await loadPolicy({ path: path.join(import.meta.dirname, "..", "governor.policy.json") }),
+    "governor.policy.json",
+  );
 });

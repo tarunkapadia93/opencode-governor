@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readFile, readdir } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { ArtifactStore } from "../src/artifacts.ts";
 import { CheckpointManager } from "../src/checkpoint.ts";
@@ -16,7 +17,7 @@ function detectRoot() {
 
 const args = process.argv.slice(2);
 const root = detectRoot();
-const policyPath = process.env.GOVERNOR_POLICY ?? path.join(root, "tools", "opencode-governor", "governor.policy.json");
+const policyPath = process.env.GOVERNOR_POLICY ?? fileURLToPath(new URL("../governor.policy.json", import.meta.url));
 
 function usage() {
   console.log([

@@ -69,3 +69,32 @@ test("external output mode leaves DCP in control", async () => {
   assert.equal(changed, false);
   assert.equal(result.content.length, 4000);
 });
+
+test("test 8d: default limit admits normal source files but still caps huge output", async () => {
+  assert.equal(DEFAULT_POLICY.output.maxToolTokens, 20000);
+  const root = await mkdtemp(path.join(os.tmpdir(), "governor-output-"));
+  const store = new ArtifactStore(root);
+  const tokenizer = { id: "chars", count: (text: string) => text.length, truncate: (text: string, max: number) => text.slice(0, max) };
+  const governor = new ToolOutputGovernor({
+    maxToolTokens: DEFAULT_POLICY.output.maxToolTokens,
+    artifactStore: store,
+    tokenizer,
+  });
+  const normal = "x".repeat(2000);
+  const normalResult: { content: string } = { content: normal };
+  const normalChanged = await governor.after({
+    tool: "read", sessionID: "ses_root", id: "call_5", result: normalResult,
+  });
+  assert.equal(normalChanged, false);
+  assert.equal(normalResult.content, normal);
+  assert.doesNotMatch(normalResult.content, /full output saved to/);
+
+  const hugeResult: { content: string } = { content: "y".repeat(40000) };
+  const hugeChanged = await governor.after({
+    tool: "read", sessionID: "ses_root", id: "call_6", result: hugeResult,
+  });
+  assert.equal(hugeChanged, true);
+  assert.match(hugeResult.content, /full output saved to/);
+  const ref = /full output saved to (.*?) \(/.exec(hugeResult.content)![1]!;
+  assert.ok((await store.read(ref)).length > 0);
+});

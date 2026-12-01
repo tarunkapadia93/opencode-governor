@@ -1,9 +1,16 @@
 # Policy reference
 
 Version 1 JSON. The canonical file is
-`tools/opencode-governor/governor.policy.json`. Invalid versions, unknown keys,
-wrong types, negative numbers (except where unlimited is encoded as `0`), and
-invalid enums are rejected with `GOV_POLICY_INVALID` plus a list of issues.
+`tools/opencode-governor/governor.policy.json` - the only shipped policy. Set the optional `GOVERNOR_POLICY` environment variable to override it. Invalid versions, unknown keys,
+wrong types, values below `-1`, thresholds above `1`, and invalid enums are rejected with
+`GOV_POLICY_INVALID` plus a list of issues.
+
+**Disabled convention:** every numeric policy limit or threshold accepts `0` or `-1` to mean
+DISABLED (unlimited / feature off). Only finite values greater than `0` are active limits;
+ratios may also be `1` (100% of the context window). Values below `-1`, thresholds above `1`,
+wrong types and non-finite numbers remain invalid. This applies to budget limits, delegation
+depth/children, concurrency, loop thresholds, attention thresholds, output/handoff/inspection
+token caps, checkpoint cadence and evidence continuations.
 
 Precedence: built-in defaults < policy file < `tasks.<profile>` < `agents.<agent>`.
 Agent overrides win over task overrides. Overrides are deep-merged; arrays are
@@ -51,16 +58,16 @@ files by folder.
 ```jsonc
 "budgets": {
   "parentCycle": {
-    "limit": 5,              // 1+; parent normal tool calls per cycle
+    "limit": 30,             // 0/-1 disables; parent normal tool calls per cycle
     "resetOnChildReturn": true,
     "countFailures": true,   // failed and rejected attempts still count
     "exemptTools": ["subagent", "task"]
   },
-  "subagent": { "limitPerTask": 5, "countFailures": true },
-  "taskTotal": { "limit": 0 },   // 0 = unlimited; cumulative across all sessions
+  "subagent": { "limitPerTask": 0, "countFailures": true }, // 0/-1 = unlimited
+  "taskTotal": { "limit": 300 }, // 0/-1 = unlimited; cumulative across all sessions
   "delegation": {
-    "maxDepth": 2,
-    "maxChildrenPerParent": 50,
+    "maxDepth": 2,                // 0/-1 disables the depth cap
+    "maxChildrenPerParent": 0,    // 0/-1 = unlimited children
     "tools": ["subagent", "task"],
     "blockSelfRecursion": true // same agent + objective hash in the chain
   }
@@ -97,14 +104,16 @@ rejected.
 ```jsonc
 "concurrency": {
   "enabled": true,
-  "maxConcurrentSubagents": 1, // enforced by the governor, not a plugin
+  "maxConcurrentSubagents": 1, // 0/-1 disables the cap (unlimited); enforced by the governor
   "subagentTools": ["subagent", "task"],
   "releaseOnIdle": true,
   "releaseOnError": true
 },
 "loop": {
   "enabled": true,             // loop detection owned by the governor
-  "minTextChars": 60,           // assistant text must be at least 60 chars
+  "maxIdenticalToolCalls": 5,  // 0/-1 disables identical-tool detection
+  "maxSimilarTextRepeats": 3,  // 0/-1 disables similar-text detection
+  "minTextChars": 120,          // assistant text must be at least 120 chars
   "minTextLines": 0,            // multiline text may substitute 30 lines
   "detectSingleLine": true,     // only assistant-authored text is observed
   "chatHookEnabled": false     // context hook is used instead
@@ -115,13 +124,20 @@ The old `local.serial-subagents` and `local.loop-breaker` plugins are retired
 by config disable entries; all thresholds above come from this policy. Stage 1
 injects a STOP/objective prompt; stage 2 writes a checkpoint and handover.
 
+The identical-tool signature is the tool name plus its raw argument content;
+per-call IDs are intentionally excluded so repeated calls still count even when
+each call has a unique ID. Different argument content (for example, distinct
+line/ranges of the same file) remains distinct and does not trip. Assistant text
+is still deduplicated by message id, so re-walking old messages cannot create a
+false repeat.
+
 ## handoff
 
 ```jsonc
 "handoff": {
   "mode": "warn",           // off | warn | enforce
-  "maxInputTokens": 1200,   // 0 disables the cap
-  "maxOutputTokens": 900,
+  "maxInputTokens": 1200,   // 0/-1 disables the cap
+  "maxOutputTokens": 900,   // 0/-1 disables the cap
   "outputMode": "auto",     // auto | governor | external
   "requiredFields": [
     "objective", "workPerformed", "filesChanged", "findings",
@@ -140,13 +156,13 @@ injects a STOP/objective prompt; stage 2 writes a checkpoint and handover.
 ## output, inspection
 
 ```jsonc
-"output": { "maxToolTokens": 800, "preserveFileParts": true, "artifactDir": ".opencode/governor/artifacts" },
+"output": { "maxToolTokens": 20000, "preserveFileParts": true, "artifactDir": ".opencode/governor/artifacts" }, // 0/-1 disables truncation
 "inspection": {
   "scriptsDir": "tools/opencode-governor/scripts",
   "tmpDir": ".opencode/governor/tmp",
   "defaultTimeoutMs": 60000,
   "allowDestructive": false,
-  "maxOutputTokens": 500
+  "maxOutputTokens": 500       // 0/-1 disables the output cap
 }
 ```
 
@@ -159,7 +175,7 @@ A successful inspection script never counts as build/test validation.
 ```jsonc
 "evidence": {
   "enforce": true,
-  "maxContinuations": 3,
+  "maxContinuations": 3,  // 0/-1 disables continuations
   "android": {
     "enabled": true, "requireBuild": true, "requireTests": true,
     "requireAidlOnAidlChange": true, "requireJniOnNativeChange": true,
@@ -179,12 +195,12 @@ A successful inspection script never counts as build/test validation.
 ## checkpoints, attention
 
 ```jsonc
-"checkpoints": { "maxTokens": 600, "instructionKey": "governor.checkpoint", "everyToolCalls": 10 },
+"checkpoints": { "maxTokens": 600, "instructionKey": "governor.checkpoint", "everyToolCalls": 10 }, // 0/-1 disables periodic checkpoints
 "attention": {
   "activeContextTokens": 0, "compactMode": "auto",
   "compactAt": 0.85, "handoverEnabled": true, "handoverAt": 0.7,
   "minCallsBetweenCompactions": 8, "retries": 1,
-  "nudgeAt": 0.6, "nudgeCooldownCalls": 5
+  "nudgeAt": 0.6, "nudgeCooldownCalls": 5 // 0/-1 disables nudge, handover or compaction
 }
 ```
 

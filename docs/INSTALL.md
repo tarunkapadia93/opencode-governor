@@ -26,7 +26,7 @@ The installer:
 
 1. Writes `.opencode/plugins/opencode-governor.ts` as a relative re-export of
    the bundle's `src/plugin.ts`. Source is never copied out of the bundle.
-2. Copies `governor.policy.json` to `.opencode/governor/governor.policy.json`.
+2. Leaves the shipped `governor.policy.json` in the bundle; `GOVERNOR_POLICY` optionally overrides it.
 3. Writes `.opencode/governor/README.md` describing runtime files.
 4. Backs up `global.opencode.zip`, `project.opencode.zip` and the two legacy plugin sources to `.opencode/governor/backups/<timestamp>/` before any change (idempotent; `-Force` overwrites the backup set). Originals are never deleted.
 5. Adds `-local.serial-subagents` and `-local.loop-breaker` disable entries to `.opencode/opencode.json(c)`; all other config, including MCP servers and compaction, is preserved verbatim. As a fallback, move the two plugin files into the backup folder if disabling proves ineffective.
@@ -71,13 +71,10 @@ enforcement fail open so other plugins (notably open-mem) cannot be blocked.
 
 ## Configuration
 
-Resolution order for the policy:
-
-1. `GOVERNOR_POLICY` environment variable.
-2. `<project>/tools/opencode-governor/governor.policy.json`.
-3. `<project>/opencode-governor/governor.policy.json`.
-4. `<project>/.opencode/governor/governor.policy.json`.
-5. Packaged default in the bundle.
+There is exactly one shipped policy: `governor.policy.json` at the bundle root
+(`tools/opencode-governor/governor.policy.json`). The installer does not copy it
+into `.opencode/governor/`, and runtime copies are never used. To use a different
+file, set the optional `GOVERNOR_POLICY` environment variable to its path.
 
 `GOVERNOR_TASK=<profile>` selects a `tasks` override; session metadata
 `governorTask` also works. `GOVERNOR_ROOT` selects the root for the CLI.

@@ -89,8 +89,14 @@ export class AttentionPolicy {
   evaluate(context: AttentionContext, session?: Pick<SessionState, "callsSinceCompact">): AttentionDecision {
     const tokens = this.tokenizer.count(safeStringify(context));
     const limit = this.policy.activeContextTokens;
-    const threshold = Math.max(1, Math.floor(limit * this.policy.compactAt));
-    const handoverThreshold = Math.max(1, Math.floor(limit * this.policy.handoverAt));
+    // compactAt/handoverAt <= 0 disables that action: an unreachable
+    // threshold keeps the comparison false instead of firing at 1 token.
+    const threshold = this.policy.compactAt > 0
+      ? Math.max(1, Math.floor(limit * this.policy.compactAt))
+      : Number.MAX_SAFE_INTEGER;
+    const handoverThreshold = this.policy.handoverAt > 0
+      ? Math.max(1, Math.floor(limit * this.policy.handoverAt))
+      : Number.MAX_SAFE_INTEGER;
     const base = {
       tokens,
       limit,

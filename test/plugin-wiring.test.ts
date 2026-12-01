@@ -170,7 +170,7 @@ test("loop stage 2 writes checkpoint/handover with first-write-wins objective an
   }
 });
 
-test("repeated text in the context hook triggers loop escalation without breaking attention", async () => {
+test("context re-walk of one id-less historical message does not trip the loop detector", async () => {
   const h: Harness = await harness({ loop: { maxSimilarTextRepeats: 2 } });
   try {
     const contextInput = (text: string) => ({
@@ -181,9 +181,10 @@ test("repeated text in the context hook triggers loop escalation without breakin
     const repeated = "still stuck on the same long line and refusing to move forward with the task";
     await h.ctx.emit("context", contextInput(repeated));
     await h.ctx.emit("context", contextInput(repeated));
-    assert.ok(
-      h.ctx.prompts.some((p) => /STOP/.test(p.text)),
-      "repeated text must inject a STOP prompt",
+    await h.ctx.emit("context", contextInput(repeated));
+    assert.equal(
+      h.ctx.prompts.length, 0,
+      "re-walking one id-less historical message must not trip",
     );
     assert.equal(h.ctx.compacts.length, 0, "loop detection must not trigger compaction");
   } finally {
@@ -206,10 +207,29 @@ test("context re-walk of one historical message id does not trip the loop detect
   }
 });
 
-test("after stage 1, re-walked old messages do not cause stage 2", async () => {
+test("context re-walk of one message with nested info.id does not trip the loop detector", async () => {
   const h: Harness = await harness({ loop: { maxSimilarTextRepeats: 2 } });
   try {
     const text = "still stuck on the same long line and refusing to move forward";
+    const message = {
+      info: { id: "msg_nested" },
+      role: "assistant",
+      parts: [{ type: "text", text }],
+    };
+    const input = () => ({ sessionID: "ses_root", agent: "build", messages: [message] });
+    await h.ctx.emit("context", input());
+    await h.ctx.emit("context", input());
+    await h.ctx.emit("context", input());
+    assert.equal(h.ctx.prompts.length, 0, "re-walking one nested info.id message must not trip");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("after stage 1, re-walked old messages do not cause stage 2", async () => {
+  const h: Harness = await harness({ loop: { maxSimilarTextRepeats: 2 } });
+  try {
+    const text = "still stuck on the same long line and refusing to move forward with the work or making any real progress toward the goal today";
     const message = (id: string) => ({ id, role: "assistant", parts: [{ type: "text", text }] });
     const input = (messages: unknown[]) => ({ sessionID: "ses_root", agent: "build", messages });
     await h.ctx.emit("context", input([message("old_1"), message("old_2")]));

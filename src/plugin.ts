@@ -153,6 +153,8 @@ interface TextObservation {
 
 function messageTexts(value: unknown): TextObservation[] {
   const collected: TextObservation[] = [];
+  const idOf = (candidate: unknown): string | undefined =>
+    typeof candidate === "string" && candidate.length > 0 ? candidate : undefined;
   const visit = (node: unknown, depth: number, role?: string, id?: string): void => {
     if (depth > 12 || collected.length >= 64) return;
     if (typeof node === "string") return;
@@ -162,10 +164,29 @@ function messageTexts(value: unknown): TextObservation[] {
     }
     if (!node || typeof node !== "object") return;
     const record = node as Record<string, unknown>;
-    const nextRole = typeof record.role === "string" ? record.role : role;
-    const nextId = typeof record.id === "string" && record.id.length > 0 ? record.id : id;
+    const info = record.info as Record<string, unknown> | undefined;
+    const message = record.message as Record<string, unknown> | undefined;
+    const nextRole =
+      typeof record.role === "string"
+        ? record.role
+        : typeof info?.role === "string"
+          ? info.role
+          : role;
+    // Real context payloads often nest the id under info/message and may omit
+    // it entirely. Derive a stable id for every collected text so LoopDetector
+    // can dedupe the same historical message across repeated context re-walks.
+    const nextId = idOf(record.id) ?? idOf(info?.id) ?? idOf(message?.id) ?? id;
     if (nextRole === "assistant" && typeof record.text === "string" && record.text.trim().length > 0) {
-      collected.push({ text: record.text, id: nextId });
+      const text = record.text;
+      // Governor-owned text is injected by this plugin, not produced by the
+      // agent; never let it feed loop detection (defensive, alongside dedupe).
+      const governorOwned =
+        text.includes("<context key=") ||
+        text.includes("# Governor checkpoint") ||
+        text.trimStart().startsWith("GOV_");
+      if (!governorOwned) {
+        collected.push({ text, id: nextId ?? `fp:${text.slice(0, 300)}` });
+      }
     }
     for (const [key, child] of Object.entries(record)) {
       if (key === "text" || key === "role") continue;
@@ -192,18 +213,15 @@ function pluginNames(value: unknown): string[] {
     .filter(Boolean);
 }
 
-async function resolvePolicyPath(ctx: GovernorContext): Promise<string> {
-  const packaged = fileURLToPath(new URL("../governor.policy.json", import.meta.url));
+export function resolvePolicyPath(ctx: GovernorContext): string {
+  // The single shipped policy lives at the bundle root. GOVERNOR_POLICY is an
+  // optional explicit override; runtime copies are never authoritative.
   if (process.env.GOVERNOR_POLICY) return process.env.GOVERNOR_POLICY;
-  const candidates = ctx.location?.directory
-    ? [
-        path.join(ctx.location.directory, "tools", "opencode-governor", "governor.policy.json"),
-        path.join(ctx.location.directory, "opencode-governor", "governor.policy.json"),
-        path.join(ctx.location.directory, ".opencode", "governor", "governor.policy.json"),
-      ]
-    : [];
-  for (const candidate of candidates) if (existsSync(candidate)) return candidate;
-  return packaged;
+  const canonical = ctx.location?.directory
+    ? path.join(ctx.location.directory, "tools", "opencode-governor", "governor.policy.json")
+    : "";
+  if (canonical && existsSync(canonical)) return canonical;
+  return fileURLToPath(new URL("../governor.policy.json", import.meta.url));
 }
 
 function stripJsonComments(text: string): string {

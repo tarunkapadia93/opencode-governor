@@ -159,21 +159,21 @@ export const DEFAULT_POLICY: Policy = {
   version: 1,
   budgets: {
     parentCycle: {
-      limit: 5,
+      limit: 30,
       resetOnChildReturn: true,
       countFailures: true,
       resetOnIdle: true,
       exemptTools: ["subagent", "task", "memory", "mcp__*"],
     },
     subagent: {
-      limitPerTask: 5,
+      limitPerTask: 0,
       countFailures: true,
       exemptTools: ["subagent", "task", "memory", "mcp__*"],
     },
-    taskTotal: { limit: 0 },
+    taskTotal: { limit: 300 },
     delegation: {
       maxDepth: 2,
-      maxChildrenPerParent: 50,
+      maxChildrenPerParent: 0,
       tools: ["subagent", "task"],
       blockSelfRecursion: true,
     },
@@ -187,10 +187,10 @@ export const DEFAULT_POLICY: Policy = {
   },
   loop: {
     enabled: true,
-    maxIdenticalToolCalls: 3,
-    maxSimilarTextRepeats: 2,
+    maxIdenticalToolCalls: 5,
+    maxSimilarTextRepeats: 3,
     historyWindow: 10,
-    minTextChars: 60,
+    minTextChars: 120,
     minTextLines: 0,
     detectSingleLine: true,
     fingerprintChars: 300,
@@ -220,7 +220,7 @@ export const DEFAULT_POLICY: Policy = {
     ],
   },
   output: {
-    maxToolTokens: 800,
+    maxToolTokens: 20000,
     preserveFileParts: true,
     artifactDir: ".opencode/governor/artifacts",
     artifactPruning: {
@@ -279,6 +279,14 @@ export const DEFAULT_POLICY: Policy = {
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/**
+ * Numeric policy limits use 0 or -1 to mean DISABLED (unlimited / feature off).
+ * Only finite values greater than 0 are active limits.
+ */
+export function isLimitEnabled(value: number): boolean {
+  return Number.isFinite(value) && value > 0;
+}
+
 export function deepMerge<T>(base: T, override: unknown): T {
   if (override === undefined) return structuredClone(base);
   if (Array.isArray(base)) return structuredClone(override) as T;
@@ -328,15 +336,25 @@ export function validatePolicy(policy: unknown): asserts policy is Policy {
   if (!/^[a-z0-9][a-z0-9._-]*$/.test(merged.checkpoints.instructionKey)) {
     issues.push("checkpoints.instructionKey must match ^[a-z0-9][a-z0-9._-]*$");
   }
-  if (merged.budgets.parentCycle.limit < 1) issues.push("budgets.parentCycle.limit must be >= 1");
-  if (merged.budgets.subagent.limitPerTask < 0) issues.push("budgets.subagent.limitPerTask must be >= 0");
-  if (merged.budgets.delegation.maxDepth < 0) issues.push("budgets.delegation.maxDepth must be >= 0");
-  if (merged.budgets.delegation.maxChildrenPerParent < 0)
-    issues.push("budgets.delegation.maxChildrenPerParent must be >= 0");
-  if (merged.attention.compactAt <= 0 || merged.attention.compactAt > 1)
-    issues.push("attention.compactAt must be in (0, 1]");
-  if (merged.attention.nudgeAt <= 0 || merged.attention.nudgeAt > 1)
-    issues.push("attention.nudgeAt must be in (0, 1]");
+  // 0/-1 are disabled sentinels for every numeric limit/threshold; -1 is the floor.
+  // Ratios additionally cap at 1 (100% of the context window).
+  const checkLimit = (value: number, label: string): void => {
+    if (!Number.isFinite(value) || value < -1) issues.push(`${label} must be >= -1 (0/-1 disables)`);
+  };
+  const checkRatio = (value: number, label: string): void => {
+    if (!Number.isFinite(value) || value < -1 || value > 1) issues.push(`${label} must be <= 1 and >= -1 (0/-1 disables)`);
+  };
+  checkLimit(merged.budgets.parentCycle.limit, "budgets.parentCycle.limit");
+  checkLimit(merged.budgets.subagent.limitPerTask, "budgets.subagent.limitPerTask");
+  checkLimit(merged.budgets.taskTotal.limit, "budgets.taskTotal.limit");
+  checkLimit(merged.budgets.delegation.maxDepth, "budgets.delegation.maxDepth");
+  checkLimit(merged.budgets.delegation.maxChildrenPerParent, "budgets.delegation.maxChildrenPerParent");
+  checkLimit(merged.concurrency.maxConcurrentSubagents, "concurrency.maxConcurrentSubagents");
+  checkLimit(merged.loop.maxIdenticalToolCalls, "loop.maxIdenticalToolCalls");
+  checkLimit(merged.loop.maxSimilarTextRepeats, "loop.maxSimilarTextRepeats");
+  checkRatio(merged.attention.compactAt, "attention.compactAt");
+  checkRatio(merged.attention.handoverAt, "attention.handoverAt");
+  checkRatio(merged.attention.nudgeAt, "attention.nudgeAt");
   if (merged.attention.activeContextTokens < 0) {
     issues.push("attention.activeContextTokens must be >= 0 (0 = auto-detect)");
   }
@@ -388,8 +406,8 @@ function checkShape(template: unknown, value: unknown, at: string, issues: strin
     return;
   }
   if (typeof template === "number") {
-    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-      issues.push(`${label} must be a finite number >= 0`);
+    if (typeof value !== "number" || !Number.isFinite(value) || value < -1) {
+      issues.push(`${label} must be a finite number >= -1 (0/-1 disables)`);
     }
     return;
   }

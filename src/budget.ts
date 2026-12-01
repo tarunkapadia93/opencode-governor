@@ -1,5 +1,5 @@
 import { governorError } from "./errors.ts";
-import { resolvePolicy, type Policy } from "./policy.ts";
+import { isLimitEnabled, resolvePolicy, type Policy } from "./policy.ts";
 import {
   newSessionState,
   newTaskState,
@@ -168,7 +168,7 @@ export class ExecutionGovernor {
 
     const reject = (error: Error) => ({ action: "reject" as const, error, policy, node });
 
-    if (policy.budgets.taskTotal.limit > 0 && task.totalUsed > policy.budgets.taskTotal.limit) {
+    if (isLimitEnabled(policy.budgets.taskTotal.limit) && task.totalUsed > policy.budgets.taskTotal.limit) {
       return reject(
         governorError("GOV_BUDGET_EXCEEDED", {
           scope: "task-total",
@@ -182,7 +182,7 @@ export class ExecutionGovernor {
       );
     }
 
-    if (counted && node.depth > 0 && session.subagentUsed > policy.budgets.subagent.limitPerTask) {
+    if (counted && node.depth > 0 && isLimitEnabled(policy.budgets.subagent.limitPerTask) && session.subagentUsed > policy.budgets.subagent.limitPerTask) {
       return reject(
         governorError("GOV_BUDGET_EXCEEDED", {
           scope: "subagent-task",
@@ -196,7 +196,7 @@ export class ExecutionGovernor {
       );
     }
 
-    if (counted && node.depth === 0 && session.cycleUsed > policy.budgets.parentCycle.limit) {
+    if (counted && node.depth === 0 && isLimitEnabled(policy.budgets.parentCycle.limit) && session.cycleUsed > policy.budgets.parentCycle.limit) {
       return reject(
         governorError("GOV_BUDGET_EXCEEDED", {
           scope: "parent-cycle",
@@ -211,7 +211,7 @@ export class ExecutionGovernor {
     }
 
     if (delegation) {
-      if (node.depth >= policy.budgets.delegation.maxDepth) {
+      if (isLimitEnabled(policy.budgets.delegation.maxDepth) && node.depth >= policy.budgets.delegation.maxDepth) {
         return reject(
           governorError("GOV_DELEGATION_DEPTH", {
             scope: "delegation-depth",
@@ -226,7 +226,7 @@ export class ExecutionGovernor {
 
       const reuse = typeof (event.input as Record<string, unknown> | undefined)?.sessionID === "string" &&
         ((event.input as Record<string, unknown>).sessionID as string).length > 0;
-      if (!reuse && session.children.length >= policy.budgets.delegation.maxChildrenPerParent) {
+      if (!reuse && isLimitEnabled(policy.budgets.delegation.maxChildrenPerParent) && session.children.length >= policy.budgets.delegation.maxChildrenPerParent) {
         return reject(
           governorError("GOV_DELEGATION_CHILDREN", {
             scope: "delegation-children",

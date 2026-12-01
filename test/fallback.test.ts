@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { loadPolicy } from "../src/policy.ts";
+import { resolvePolicyPath } from "../src/plugin.ts";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -169,4 +172,32 @@ test("a missing required dependency switches the governor to observe mode", asyn
   assert.equal(snapshot.mode, "observe");
   assert.ok(snapshot.missing.includes("mem"));
   await cleanup();
+});
+
+test("single bundled policy is used; runtime copy under .opencode/governor is ignored", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "governor-policy-path-"));
+  const runtimeDir = path.join(directory, ".opencode", "governor");
+  await mkdir(runtimeDir, { recursive: true });
+  await writeFile(
+    path.join(runtimeDir, "governor.policy.json"),
+    JSON.stringify({ version: 1, budgets: { parentCycle: { limit: 99 } } }),
+    "utf8",
+  );
+  const previousHome = process.env.GOVERNOR_CONFIG_HOME;
+  const previousOverride = process.env.GOVERNOR_POLICY;
+  process.env.GOVERNOR_CONFIG_HOME = directory;
+  delete process.env.GOVERNOR_POLICY;
+  try {
+    const ctx = { location: { directory } } as unknown as Parameters<typeof resolvePolicyPath>[0];
+    const resolved = await resolvePolicyPath(ctx);
+    const bundled = fileURLToPath(new URL("../governor.policy.json", import.meta.url));
+    assert.equal(path.resolve(resolved), path.resolve(bundled));
+    const policy = await loadPolicy({ path: resolved });
+    assert.notEqual(policy.budgets.parentCycle.limit, 99);
+  } finally {
+    if (previousHome === undefined) delete process.env.GOVERNOR_CONFIG_HOME;
+    else process.env.GOVERNOR_CONFIG_HOME = previousHome;
+    if (previousOverride === undefined) delete process.env.GOVERNOR_POLICY;
+    else process.env.GOVERNOR_POLICY = previousOverride;
+  }
 });

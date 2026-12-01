@@ -10,16 +10,23 @@ enforcement.
 
 | Area | Default | Enforcement point |
 | --- | --- | --- |
-| Parent tool calls per cycle | 5 | `execute.before` rejects the 6th call |
-| Subagent calls per task | 5 | `execute.before` rejects the 6th call |
-| Delegation depth / children | 2 / 4 | `execute.before` rejects deeper or extra children |
-| Cumulative task calls | unlimited | `budgets.taskTotal.limit` (0 = off) |
+| Parent tool calls per cycle | 30 | `execute.before` rejects the 31st call (0/-1 = disabled) |
+| Subagent calls per task | unlimited (0) | no per-task subagent cap (0/-1 = disabled) |
+| Delegation depth / children | 2 / unlimited (0) | `execute.before` rejects deeper; child cap disabled at 0/-1 |
+| Cumulative task calls | 300 | `execute.before` rejects beyond 300 calls (0/-1 = off) |
 | Handoff input / output | 1200 / 900 tokens | oversized input rejected; oversized output capped with an artifact ref |
-| Tool output | 800 tokens | truncation keeps an artifact path and file/image parts |
+| Tool output | 20000 tokens | truncation keeps an artifact path and file/image parts |
 | Inspection scripts | manifest-only, read-only by default | destructive runs need policy + explicit flag |
 | Completion evidence | Android build/test/AIDL/JNI by default | missing gates are injected as continuation text on root idle |
 | Plugin/MCP dependencies | detected at setup, snapshot written | `src/dependencies.ts`; missing required plugin switches to observe mode |
 | Checkpoint | every 10 tool calls, capped at 600 tokens | stored in `ctx.storage` + instruction entry + file mirror |
+
+**Disabled convention:** any numeric policy limit or threshold set to `0` or `-1` is
+DISABLED (unlimited / feature off). This covers budget limits, delegation depth and child
+count, concurrency, loop thresholds, attention thresholds, output/handoff/inspection token
+caps, checkpoint cadence and evidence continuations. Only finite values above `0` are active
+limits; values below `-1`, thresholds above `1`, wrong types and non-finite numbers are rejected
+as `GOV_POLICY_INVALID`.
 
 Rejected calls never execute. Failed calls still consume budget. Native tools
 and Code Mode calls reach the same `execute.before` counter; `memory` and

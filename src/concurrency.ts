@@ -17,10 +17,13 @@ export interface ConcurrencyGuardOptions {
 }
 
 function resolveLimit(explicit?: number): number {
-  const fromEnv = Number.parseInt(process.env.OPENCODE_MAX_SUBAGENTS ?? "", 10);
-  const raw = explicit ?? (Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : DEFAULT_POLICY.concurrency.maxConcurrentSubagents);
+  const envRaw = process.env.OPENCODE_MAX_SUBAGENTS;
+  const hasEnv = typeof envRaw === "string" && envRaw.trim().length > 0;
+  const raw: number = explicit ?? (hasEnv ? Number.parseInt(envRaw!, 10) : DEFAULT_POLICY.concurrency.maxConcurrentSubagents);
   const limit = Math.floor(Number(raw));
-  return Number.isFinite(limit) && limit >= 1 ? limit : 1;
+  // 0/-1, or any non-finite value, disables the cap entirely (unlimited).
+  if (!Number.isFinite(limit) || limit <= 0) return Number.MAX_SAFE_INTEGER;
+  return limit;
 }
 
 /**

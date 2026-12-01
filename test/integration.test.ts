@@ -61,14 +61,17 @@ test("test 14: every execution path reaches the same counter before the tool run
   };
 
   const paths = [
-    toolEvent({ tool: "read", sessionID: "ses_root", id: "native_1" }),
-    toolEvent({ tool: "glob", sessionID: "ses_root", id: "native_2" }),
-    toolEvent({ tool: "execute", sessionID: "ses_root", id: "outer_1", input: { command: "echo hi" } }),
-    toolEvent({ tool: "read", sessionID: "ses_root", id: "nested_1", codemode: true }),
-    toolEvent({ tool: "grep", sessionID: "ses_root", id: "native_2" }),
+    toolEvent({ tool: "read", sessionID: "ses_root", id: "native_1", input: { path: "step_1" } }),
+    toolEvent({ tool: "glob", sessionID: "ses_root", id: "native_2", input: { path: "step_2" } }),
+    toolEvent({ tool: "execute", sessionID: "ses_root", id: "outer_1", input: { command: "echo hi", path: "step_3" } }),
+    toolEvent({ tool: "read", sessionID: "ses_root", id: "nested_1", codemode: true, input: { path: "step_4" } }),
+    toolEvent({ tool: "grep", sessionID: "ses_root", id: "native_5", input: { path: "step_5" } }),
   ];
+  for (let i = 6; i <= 30; i += 1) {
+    paths.push(toolEvent({ tool: "read", sessionID: "ses_root", id: "extra_" + i, input: { path: "step_" + i } }));
+  }
   for (const event of paths) await run(event);
-  assert.equal(executed, 5);
+  assert.equal(executed, 30);
 
   let rejected: Error | undefined;
   try {
@@ -76,9 +79,9 @@ test("test 14: every execution path reaches the same counter before the tool run
   } catch (error) {
     rejected = error as Error;
   }
-  assert.ok(rejected, "the sixth call must be rejected by execute.before");
+  assert.ok(rejected, "the thirty-first call must be rejected by execute.before");
   assert.equal(parseGovernorError(rejected.message)?.scope, "parent-cycle");
-  assert.equal(executed, 5, "a rejected call must never reach the tool");
+  assert.equal(executed, 30, "a rejected call must never reach the tool");
 
   await ctx.emitTool("execute.before", toolEvent({
     tool: "subagent",
@@ -92,7 +95,7 @@ test("test 14: every execution path reaches the same counter before the tool run
     result: { content: "done", output: {}, metadata: { sessionID: "ses_child" } },
   });
   const task = await ctx.storage.get(stateKeys.task("ses_root"));
-  assert.equal((task as TaskState).totalUsed, 7, "rejected attempts and delegation count toward the cumulative task budget");
+  assert.equal((task as TaskState).totalUsed, 32, "rejected attempts and delegation count toward the cumulative task budget");
 
   let deep: Error | undefined;
   try {

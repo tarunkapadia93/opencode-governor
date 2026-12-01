@@ -162,7 +162,8 @@ export class InspectionRunner {
     const stamp = `${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const stdoutPath = path.join(this.tmpDir, `${safeName(name)}-${stamp}.stdout.txt`);
     const stderrPath = path.join(this.tmpDir, `${safeName(name)}-${stamp}.stderr.txt`);
-    const limitChars = Math.max(1, this.policy.maxOutputTokens) * 4;
+    const outputLimit = this.policy.maxOutputTokens;
+    const limitChars = outputLimit > 0 ? Math.max(1, outputLimit) * 4 : Number.MAX_SAFE_INTEGER;
     const started = this.now();
 
     const outcome = await new Promise<{

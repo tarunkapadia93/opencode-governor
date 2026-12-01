@@ -10,7 +10,7 @@ project; it never copies source out of this folder.
 ```text
 opencode-governor/
 +-- install.ps1                 one-command installer (PowerShell 7)
-+-- governor.policy.json        canonical policy, copied on install
++-- governor.policy.json        the single canonical policy; stays in the bundle
 +-- config/opencode.jsonc       sample config: plugins + MCP servers
 +-- config/AGENTS.sample.md     inactive agent workflow sample; copy to AGENTS.md
 
@@ -41,7 +41,7 @@ Resulting `.opencode/` tree:
 +-- plugins/opencode-governor.ts   re-export of this bundle's src/plugin.ts
 +-- governor/
     +-- opencode.sample.jsonc      sample plugins/MCP config (inactive)
-    +-- governor.policy.json       active policy
+    +-- (policy stays in the bundle; no runtime copy)
     +-- dependencies.json          detected plugins/MCP, mode, missing list
     +-- README.md                  runtime-file reference
     +-- artifacts/                 truncated tool output
