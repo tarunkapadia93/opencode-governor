@@ -66,6 +66,9 @@ export class LoopDetector {
   private readonly maxChunks: number;
   private readonly histories = new Map<string, SessionHistory>();
   private readonly stages = new Map<string, number>();
+  // Persists across trips: a trip clears the rolling history but the same
+  // message must never be counted again on a later context evaluation.
+  private readonly seenTextIds = new Map<string, Set<string>>();
 
   constructor(options: LoopDetectorOptions = {}) {
     const defaults = DEFAULT_POLICY.loop;
@@ -135,7 +138,7 @@ export class LoopDetector {
     return result;
   }
 
-  observeText(text: string, sessionID?: string, role?: string): LoopObservation {
+  observeText(text: string, sessionID?: string, role?: string, messageId?: string): LoopObservation {
     const key = this.sessionKey(sessionID);
     let failure: Error | undefined;
     let result: LoopObservation = { tripped: false, stage: this.stageOf(key) };
@@ -152,6 +155,18 @@ export class LoopDetector {
       if (text.length < this.minTextChars && (singleLine || lines.length < minLines)) return result;
       const fingerprint = text.slice(0, this.fingerprintChars);
       if (fingerprint.length === 0) return result;
+      // The context hook re-walks the whole accumulated history on every
+      // evaluation. Count each message id once per session so re-observing
+      // an old message cannot manufacture a new similarity trip.
+      if (typeof messageId === "string" && messageId.length > 0) {
+        let seen = this.seenTextIds.get(key);
+        if (!seen) {
+          seen = new Set<string>();
+          this.seenTextIds.set(key, seen);
+        }
+        if (seen.has(messageId)) return result;
+        seen.add(messageId);
+      }
       const history = this.history(key);
       history.texts.push(fingerprint);
       const cap = Math.min(this.historyWindow, this.maxChunks);
@@ -181,10 +196,12 @@ export class LoopDetector {
         const key = this.sessionKey(sessionID);
         this.histories.delete(key);
         this.stages.delete(key);
+        this.seenTextIds.delete(key);
         return;
       }
       this.histories.clear();
       this.stages.clear();
+      this.seenTextIds.clear();
     } catch {
       // Fail open on unexpected internal faults.
     }

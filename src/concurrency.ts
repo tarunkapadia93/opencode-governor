@@ -34,6 +34,7 @@ export class ConcurrencyGuard {
   private readonly releaseOnIdle: boolean;
   private readonly releaseOnError: boolean;
   private readonly active = new Map<string, Set<string>>();
+  private readonly callOwners = new Map<string, string>();
 
   constructor(options: ConcurrencyGuardOptions = {}) {
     this.limit = resolveLimit(options.maxConcurrent);
@@ -55,16 +56,40 @@ export class ConcurrencyGuard {
   after(event: ConcurrencyEvent = {}): void {
     try {
       if (!this.isSubagentEvent(event)) return;
-      const session = this.sessionKey(event);
+      const call = this.callKey(event);
+      const session = this.callOwners.get(call) ?? this.sessionKey(event);
       if (event.error !== undefined && event.error !== null && this.releaseOnError) {
         this.active.delete(session);
+        this.callOwners.delete(call);
         return;
       }
-      const call = this.callKey(event);
       const calls = this.active.get(session);
       if (!calls) return;
       calls.delete(call);
+      this.callOwners.delete(call);
       if (this.releaseOnIdle && calls.size === 0) this.active.delete(session);
+    } catch {
+      // Fail open on unexpected internal faults.
+    }
+  }
+
+  /**
+   * A subagent runs in a child session but its slot is owned by the parent
+   * that spawned it. Resolve the owner before clearing so a child idle/error
+   * cannot leave the parent permanently blocked.
+   */
+  releaseForChild(childSessionID?: string, parentSessionID?: string): void {
+    try {
+      const child =
+        childSessionID !== undefined && childSessionID !== null && String(childSessionID).length > 0
+          ? String(childSessionID)
+          : undefined;
+      const owner =
+        parentSessionID !== undefined && parentSessionID !== null && String(parentSessionID).length > 0
+          ? String(parentSessionID)
+          : child;
+      if (owner) this.release(owner);
+      if (child && child !== owner) this.release(child);
     } catch {
       // Fail open on unexpected internal faults.
     }
@@ -73,10 +98,13 @@ export class ConcurrencyGuard {
   release(sessionID?: string): void {
     try {
       if (sessionID !== undefined && sessionID !== null && String(sessionID).length > 0) {
-        this.active.delete(String(sessionID));
+        const key = String(sessionID);
+        this.active.delete(key);
+        for (const [call, owner] of this.callOwners) if (owner === key) this.callOwners.delete(call);
         return;
       }
       this.active.clear();
+      this.callOwners.clear();
     } catch {
       // Fail open on unexpected internal faults.
     }
@@ -106,6 +134,7 @@ export class ConcurrencyGuard {
       });
     }
     calls.add(call);
+    this.callOwners.set(call, session);
     return undefined;
   }
 

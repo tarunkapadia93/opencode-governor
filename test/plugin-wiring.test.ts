@@ -191,6 +191,43 @@ test("repeated text in the context hook triggers loop escalation without breakin
   }
 });
 
+test("context re-walk of one historical message id does not trip the loop detector", async () => {
+  const h: Harness = await harness({ loop: { maxSimilarTextRepeats: 2 } });
+  try {
+    const text = "still stuck on the same long line and refusing to move forward";
+    const message = { id: "msg_stable", role: "assistant", parts: [{ type: "text", text }] };
+    const input = () => ({ sessionID: "ses_root", agent: "build", messages: [message] });
+    await h.ctx.emit("context", input());
+    await h.ctx.emit("context", input());
+    await h.ctx.emit("context", input());
+    assert.equal(h.ctx.prompts.length, 0, "re-walking one historical message must not trip");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("after stage 1, re-walked old messages do not cause stage 2", async () => {
+  const h: Harness = await harness({ loop: { maxSimilarTextRepeats: 2 } });
+  try {
+    const text = "still stuck on the same long line and refusing to move forward";
+    const message = (id: string) => ({ id, role: "assistant", parts: [{ type: "text", text }] });
+    const input = (messages: unknown[]) => ({ sessionID: "ses_root", agent: "build", messages });
+    await h.ctx.emit("context", input([message("old_1"), message("old_2")]));
+    assert.ok(
+      h.ctx.prompts.some((p) => /stage 1/.test(p.text)),
+      "two distinct new messages with the same text must trip stage 1",
+    );
+    const before = h.ctx.prompts.length;
+    for (let i = 0; i < 3; i += 1) {
+      await h.ctx.emit("context", input([message("old_1"), message("old_2")]));
+    }
+    assert.equal(h.ctx.prompts.length, before, "old messages re-walked must not add stage 2");
+    assert.ok(!h.ctx.prompts.some((p) => /stage 2/.test(p.text)));
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test("normal tools and non-repeating text are unaffected", async () => {
   const h: Harness = await harness();
   try {
@@ -279,4 +316,42 @@ test("interrupt API fault does not block the STOP prompt", async () => {
     await assert.rejects(h.ctx.emitTool("execute.before", event()), isCode("GOV_LOOP_DETECTED"));
     assert.ok(h.ctx.prompts.some((x) => x.delivery === "steer"), "steer prompt must still be delivered");
   } finally { await h.cleanup(); }
+});
+
+test("idle of a child subagent releases the parent session concurrency slot", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "governor-idle-"));
+  const configHome = await mkdtemp(path.join(os.tmpdir(), "governor-idle-cfg-"));
+  await writePolicy(directory, {
+    handoff: { mode: "off" },
+    evidence: { enforce: false },
+    attention: { compactMode: "external" },
+    checkpoints: { everyToolCalls: 0 },
+    concurrency: { maxConcurrentSubagents: 1 },
+  });
+  const previous = process.env.GOVERNOR_CONFIG_HOME;
+  process.env.GOVERNOR_CONFIG_HOME = configHome;
+  try {
+    const ctx = await fakeContext({
+      directory,
+      nodes: [
+        { sessionID: "ses_parent", agent: "build" },
+        { sessionID: "ses_child", parentID: "ses_parent", agent: "general" },
+      ],
+    });
+    const cleanupPlugin = await setup(ctx);
+    try {
+      await ctx.emitTool("execute.before", toolEvent({ tool: "subagent", sessionID: "ses_parent", id: "call-1", input: { prompt: "work" } }));
+      await assert.rejects(
+        ctx.emitTool("execute.before", toolEvent({ tool: "subagent", sessionID: "ses_parent", id: "call-2", input: {} })),
+        isCode("GOV_CONCURRENCY_LIMIT"),
+      );
+      await ctx.emit("experimental.idle", { sessionID: "ses_child", background: [{ id: "bg" }] });
+      await ctx.emitTool("execute.before", toolEvent({ tool: "subagent", sessionID: "ses_parent", id: "call-3", input: { prompt: "work" } }));
+    } finally {
+      await cleanupPlugin();
+    }
+  } finally {
+    if (previous === undefined) delete process.env.GOVERNOR_CONFIG_HOME;
+    else process.env.GOVERNOR_CONFIG_HOME = previous;
+  }
 });

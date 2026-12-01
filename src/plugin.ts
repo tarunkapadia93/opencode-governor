@@ -146,24 +146,30 @@ function objectiveOf(input: unknown): string | undefined {
  * than assuming a fixed schema. A malformed/cyclic value is ignored by the
  * caller's fail-open guard.
  */
-function messageTexts(value: unknown): string[] {
-  const collected: string[] = [];
-  const visit = (node: unknown, depth: number, role?: string): void => {
+interface TextObservation {
+  readonly text: string;
+  readonly id?: string;
+}
+
+function messageTexts(value: unknown): TextObservation[] {
+  const collected: TextObservation[] = [];
+  const visit = (node: unknown, depth: number, role?: string, id?: string): void => {
     if (depth > 12 || collected.length >= 64) return;
     if (typeof node === "string") return;
     if (Array.isArray(node)) {
-      for (const item of node) visit(item, depth + 1, role);
+      for (const item of node) visit(item, depth + 1, role, id);
       return;
     }
     if (!node || typeof node !== "object") return;
     const record = node as Record<string, unknown>;
     const nextRole = typeof record.role === "string" ? record.role : role;
+    const nextId = typeof record.id === "string" && record.id.length > 0 ? record.id : id;
     if (nextRole === "assistant" && typeof record.text === "string" && record.text.trim().length > 0) {
-      collected.push(record.text);
+      collected.push({ text: record.text, id: nextId });
     }
     for (const [key, child] of Object.entries(record)) {
       if (key === "text" || key === "role") continue;
-      visit(child, depth + 1, nextRole);
+      visit(child, depth + 1, nextRole, nextId);
     }
   };
   visit(value, 0);
@@ -863,9 +869,9 @@ export async function setup(ctx: GovernorContext): Promise<() => Promise<void>> 
       const node = await resolveNode(input.sessionID);
       if (policy.loop.enabled && dependencySnapshot.mode !== "observe") {
         try {
-          for (const text of messageTexts(input.messages)) {
+          for (const observed of messageTexts(input.messages)) {
             try {
-              loopDetector.observeText(text, input.sessionID);
+              loopDetector.observeText(observed.text, input.sessionID, undefined, observed.id);
             } catch (error) {
               const code = parseGovernorError((error as Error)?.message ?? "")?.code;
               if (code === "GOV_LOOP_DETECTED") {
@@ -1020,16 +1026,17 @@ export async function setup(ctx: GovernorContext): Promise<() => Promise<void>> 
   registrations.push(
     await ctx.session.hook("experimental.idle", async (raw) => {
       const input = raw as GovernorIdle;
+      const idleNode = await resolveNode(input.sessionID);
       try {
         if (policy.concurrency.enabled && policy.concurrency.releaseOnIdle) {
-          concurrencyGuard.release(input.sessionID);
+          concurrencyGuard.releaseForChild(input.sessionID, idleNode.parentID);
         }
         if (policy.loop.enabled) loopDetector.reset(input.sessionID);
         loopHandoverEmitted.delete(`${input.sessionID}\0loop`);
       } catch {
         // Fail open: stale-slot cleanup is best effort.
       }
-      const node = await resolveNode(input.sessionID);
+      const node = idleNode;
       if (node.parentID) {
         // A child with any outstanding work has not returned to its parent yet.
         if (input.background.length > 0) return;

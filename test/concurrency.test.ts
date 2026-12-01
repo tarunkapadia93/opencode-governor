@@ -123,3 +123,37 @@ test("internal faults fail open", () => {
   assert.doesNotThrow(() => guard.after(hostile));
   assert.doesNotThrow(() => guard.release(undefined));
 });
+
+test("after() releases by call ID even when sessionID is a child session", () => {
+  const guard = new ConcurrencyGuard();
+  guard.before(event("subagent", "call-1", "ses_parent"));
+  guard.after(event("subagent", "call-1", "ses_child"));
+  assert.doesNotThrow(() => guard.before(event("subagent", "call-2", "ses_parent")));
+});
+
+test("error path releases by call ID even when sessionID is a child session", () => {
+  const guard = new ConcurrencyGuard();
+  guard.before(event("subagent", "call-1", "ses_parent"));
+  guard.after({ tool: "subagent", callID: "call-1", id: "call-1", sessionID: "ses_child", error: new Error("failed") });
+  assert.doesNotThrow(() => guard.before(event("subagent", "call-2", "ses_parent")));
+});
+
+test("releaseForChild releases the owning parent and keeps other sessions isolated", () => {
+  const guard = new ConcurrencyGuard();
+  guard.before(event("subagent", "a-1", "ses-a"));
+  guard.before(event("subagent", "b-1", "ses-b"));
+  guard.releaseForChild("ses-a-child", "ses-a");
+  assert.doesNotThrow(() => guard.before(event("subagent", "a-2", "ses-a")));
+  assert.throws(() => guard.before(event("subagent", "b-2", "ses-b")), /GOV_CONCURRENCY_LIMIT/);
+  guard.releaseForChild("ses-b-child", "ses-b");
+  assert.doesNotThrow(() => guard.before(event("subagent", "b-2", "ses-b")));
+});
+
+test("two parent sessions each hold one active subagent across child idle releases", () => {
+  const guard = new ConcurrencyGuard();
+  guard.before(event("subagent", "a-1", "ses-a"));
+  guard.before(event("subagent", "b-1", "ses-b"));
+  guard.releaseForChild("ses-a-child", "ses-a");
+  assert.doesNotThrow(() => guard.before(event("subagent", "a-2", "ses-a")));
+  assert.throws(() => guard.before(event("subagent", "b-2", "ses-b")), /GOV_CONCURRENCY_LIMIT/);
+});

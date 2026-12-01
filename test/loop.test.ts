@@ -144,6 +144,63 @@ test("enabled:false never trips", () => {
   assert.equal(detector.stage("ses_l"), 0);
 });
 
+test("dedupe: re-observing the same message id never counts as a new repeat", () => {
+  const detector = new LoopDetector({ maxSimilarTextRepeats: 2 });
+  const text = "stuck on the same long assistant line again and again without progress";
+  assert.equal(detector.observeText(text, "ses_dedupe", "assistant", "msg_1").tripped, false);
+  assert.equal(detector.observeText(text, "ses_dedupe", "assistant", "msg_1").tripped, false);
+  assert.equal(detector.observeText(text, "ses_dedupe", "assistant", "msg_1").tripped, false);
+  assert.equal(detector.stage("ses_dedupe"), 0);
+});
+
+test("after stage 1, re-observing old message ids must not cause stage 2", () => {
+  const detector = new LoopDetector({ maxSimilarTextRepeats: 2 });
+  const text = "stuck on the same long assistant line again and again without progress";
+  detector.observeText(text, "ses_stage", "assistant", "msg_1");
+  assert.throws(
+    () => detector.observeText(text, "ses_stage", "assistant", "msg_2"),
+    (error: unknown) => {
+      assert.equal(expectTrip(error).stage, 1);
+      return true;
+    },
+  );
+  assert.equal(detector.stage("ses_stage"), 1);
+  for (let i = 0; i < 5; i += 1) {
+    detector.observeText(text, "ses_stage", "assistant", "msg_1");
+    detector.observeText(text, "ses_stage", "assistant", "msg_2");
+  }
+  assert.equal(detector.stage("ses_stage"), 1, "re-walked old messages must not escalate");
+});
+
+test("genuine repeated text in separate NEW messages still escalates stage 1 then stage 2", () => {
+  const detector = new LoopDetector({ maxSimilarTextRepeats: 2 });
+  const text = "genuinely repeated assistant text across distinct new messages here";
+  detector.observeText(text, "ses_genuine", "assistant", "new_1");
+  assert.throws(
+    () => detector.observeText(text, "ses_genuine", "assistant", "new_2"),
+    (error: unknown) => {
+      assert.equal(expectTrip(error).stage, 1);
+      return true;
+    },
+  );
+  detector.observeText(text, "ses_genuine", "assistant", "new_3");
+  assert.throws(
+    () => detector.observeText(text, "ses_genuine", "assistant", "new_4"),
+    (error: unknown) => {
+      assert.equal(expectTrip(error).stage, 2);
+      return true;
+    },
+  );
+});
+
+test("different tool args (file ranges) are not identical-tool evidence", () => {
+  const detector = new LoopDetector({ maxIdenticalToolCalls: 3 });
+  for (const range of ["1-10", "11-20", "21-30", "31-40"]) {
+    detector.observeTool("read", { file: "BRIEF.md", range }, "ses_args");
+  }
+  assert.equal(detector.stage("ses_args"), 0);
+});
+
 test("internal faults fail open", () => {
   const detector = new LoopDetector();
   const circular: Record<string, unknown> = {};
